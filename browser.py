@@ -49,6 +49,52 @@ _status = None
 _controller = None
 _timer = None
 
+# Frames inside a tab that come from another site. Copilot in Outlook draws in
+# one, and a page's own scripts cannot reach into it. A one-line script in every
+# frame tells the app the frame's host when it loads (the host only: no address,
+# path or content), and the app keeps the newest frame per host, to run its
+# scripts there (outlook_web.run_js with frame=). Kept per site.
+_frames: dict = {}
+FRAME_HELLO_JS = ("if (window.top !== window) { try { "
+                  "window.webkit.messageHandlers.hwFrame.postMessage(String(location.host)); } catch (e) {} }")
+_frame_handler_obj = None
+
+
+def _frame_handler():
+    """The WKScriptMessageHandler behind hwFrame. One class, defined once."""
+    global _frame_handler_obj
+    if _frame_handler_obj is not None:
+        return _frame_handler_obj
+    import objc
+    from Foundation import NSObject
+
+    class FrameHello(NSObject, protocols=[objc.protocolNamed("WKScriptMessageHandler")]):
+        def userContentController_didReceiveScriptMessage_(self, _controller, message):
+            note_frame(message.webView(), str(message.body() or "")[:200], message.frameInfo())
+
+    _frame_handler_obj = FrameHello.alloc().init()
+    return _frame_handler_obj
+
+
+def note_frame(webview, host: str, frame) -> None:
+    """Remember the newest frame from `host` in the tab showing `webview`."""
+    site = next((name for name, v in _views.items() if v is webview), None)
+    if site and host and frame is not None and not frame.isMainFrame():
+        _frames.setdefault(site, {})[host.lower()] = frame
+
+
+def frame(site: str, host_pattern: str):
+    """The newest frame in that tab whose host matches the regex, or None."""
+    import re
+
+    found = [(h, f) for h, f in _frames.get(site, {}).items() if re.search(host_pattern, h)]
+    return found[-1][1] if found else None
+
+
+def frame_hosts(site: str) -> list[str]:
+    return list(_frames.get(site, {}))
+
+
 # When you last typed, clicked or scrolled in the Outlook tab (time.monotonic()).
 # The Move ins reader keeps its hands off Outlook while you are using it, so
 # its clicks never fight yours. Having the tab open on screen is not using it.
@@ -297,6 +343,13 @@ def _build() -> None:
         # One persistent store for all three: sign-ins survive restarts.
         conf.setWebsiteDataStore_(WKWebsiteDataStore.defaultDataStore())
         conf.setApplicationNameForUserAgent_(outlook_web.APP_UA_SUFFIX)
+        if name == "outlook":
+            # Copilot draws in a frame from another site; see _frames.
+            from WebKit import WKUserScript
+
+            hello = WKUserScript.alloc().initWithSource_injectionTime_forMainFrameOnly_(FRAME_HELLO_JS, 1, False)
+            conf.userContentController().addUserScript_(hello)
+            conf.userContentController().addScriptMessageHandler_name_(_frame_handler(), "hwFrame")
         view = WKWebView.alloc().initWithFrame_configuration_(NSMakeRect(0, 0, W, H - BAR - 30), conf)
         view.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
         view.setUIDelegate_(ui)
@@ -343,6 +396,34 @@ def open_tab(name: str):
     NSApp.activateIgnoringOtherApps_(True)
     _update_status()
     return v
+
+
+def show_without_focus(name: str) -> dict | None:
+    """
+    Main thread. Put the browser on screen on one tab without taking the
+    keyboard: Copilot's pane only works while its page is visible (found live:
+    hidden, its message box ignores text). Returns how things were, for
+    restore(); None, and nothing changed, while you are using the browser.
+    """
+    view(name)
+    if _window.isKeyWindow():
+        return None
+    was = {"visible": bool(_window.isVisible()), "tab": _current_name()}
+    _tabs.selectTabViewItemWithIdentifier_(name)
+    _window.orderFrontRegardless()
+    _update_status()
+    return was
+
+
+def restore(was: dict | None) -> None:
+    """Main thread. Undo show_without_focus, unless you have started using the browser."""
+    if not was or _window is None or _window.isKeyWindow():
+        return
+    if was.get("tab") and was["tab"] != _current_name():
+        _tabs.selectTabViewItemWithIdentifier_(was["tab"])
+    if not was.get("visible"):
+        _window.orderOut_(None)
+    _update_status()
 
 
 def show_turn(text: str, on_done, on_skip, prefix: str = "Your turn: ") -> None:

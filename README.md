@@ -106,6 +106,28 @@ working — the worst kind of bug, because the tool keeps confidently reporting.
 **Corporate leases are skipped, never staged.** When the signals are weak, it
 still skips but asks for a check. When unsure, skip and flag.
 
+**The folder is not the whole story.** An eval on live units found two leases
+showing as open that a teammate had already welcomed, from outside the Move ins
+folder, so the app sent a second welcome for each. Open units are now searched
+for across every mail folder before they count as open. The search is read from
+the result rows, never by opening them: an opened result once left the reading
+pane showing another thread's messages under its subject. And only a subject
+can name the unit, because one welcome template mentions a unit's number in its
+own text.
+
+**Each system is checked before anything is added.** Xfinity and RiseIO are
+searched by the resident's email, Outlook for a welcome already sent to them.
+A resident already there is left alone and the step says where it was found;
+a search that cannot be confirmed stops the step.
+
+**Microsoft Copilot is a pointer, not a judge.** For a unit still open after
+all that, the app may ask Copilot in Outlook, once per lease and a few times a
+day, naming the unit only. In the first live question it said "handled" and
+cited a welcome from the year before, sent to the unit's previous resident. So
+an email Copilot names is searched for and judged by the same rules, a citation
+older than the lease refutes it, and an unchecked "yes" can only turn
+*Needs outreach* into *Check*.
+
 ---
 
 ## From telling you to doing it with you
@@ -302,6 +324,15 @@ thread and hands results back to the main thread.
 **Reloading the board on every check made it flicker and lose what you were
 typing.** Pages mark a live part, and only that part is swapped in place,
 keeping focus, typed values and scroll position.
+
+**Outlook's "Sending..." notice is an alert.** A welcome that went out was
+logged as refused, because the progress notice after Send has the same role as
+an error. Only a new, lasting message that is not progress counts as a refusal.
+
+**Copilot's pane is a frame from another site, and only works on screen.** The
+app's browser learns each frame's host from a one-line script and runs its
+scripts there; the pane's message box ignores text while hidden, so the
+Outlook tab is shown, without taking the keyboard, while it is asked.
 
 **Outlook moved to `outlook.cloud.microsoft`.** An allow-list of Outlook hosts
 without it read real Outlook as a sign-in page. A page showing Outlook's folder

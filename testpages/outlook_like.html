@@ -15,6 +15,16 @@
      Fictional, sends nothing. -->
 <!-- As the live page draws it: a split button labelled just "New", with a
      dropdown arrow beside it that must not be mistaken for it. -->
+<!-- Search, as mapped live: a #topSearchInput combobox run with Enter; a
+     "Search filters, <scope>, N other filters applied" button whose panel has a
+     "Search Scope Selector." select (Current folder by default, on every new
+     search) and its own Search button; results as [role=option][data-convid]
+     rows; "Exit search" to go back. __mock.mail: [{id, folder, label, subject, preview, when}];
+     the label is what the search matches. -->
+<div role="tree"><div role="treeitem" aria-selected="true">Move ins</div><div role="treeitem">Sent Items</div></div>
+<input id="topSearchInput" role="combobox" aria-label="Search">
+<div id="searchbar"></div>
+<div role="listbox" id="results"></div>
 <button aria-label="New" id="new">New</button><button aria-label="Expand to see more New options" id="more"></button>
 <div id="compose">
   <div contenteditable="true" aria-label="To" id="to"></div>
@@ -25,7 +35,38 @@
   <button aria-label="Discard" id="discard">Discard</button>
 </div>
 <script>
-  window.__mock = { sent: [], discarded: 0 };
+  window.__mock = { sent: [], discarded: 0, mail: [], searches: [] };
+  (() => {
+    const box = document.getElementById('topSearchInput'), bar = document.getElementById('searchbar');
+    const results = document.getElementById('results');
+    let scope = 'Current folder', query = '';
+    const draw = () => {
+      bar.innerHTML = query ? `<button aria-label="Search filters, ${scope === 'All folders' ? 'All folders' : 'Move ins'}, 0 other filters applied" id="filters">Filters</button>
+        <button aria-label="Exit search" id="exit">x</button>` : '';
+      const hits = !query ? [] : window.__mock.mail.filter(m => (scope === 'All folders' || m.folder === 'Move ins')
+                                                                 && m.label.toLowerCase().includes(query.toLowerCase()));
+      // Rows as live: a sender line (titled with the address), subject then time (titled with the stamp), preview.
+      results.innerHTML = hits.map(m => `<div role="option" data-convid="${m.id}" aria-label="${m.label}"><div>
+        <div><span title="team@example.invalid">Team</span></div>
+        <div><div>${m.subject || ''}</div><span title="${m.when || 'Mon 11/30/2026 1:10 AM'}">1:10 AM</span></div>
+        <div>${m.preview || ''}</div></div></div>`).join('');
+      const f = document.getElementById('filters');
+      if (f) f.addEventListener('click', () => {
+        const panel = document.createElement('div'); panel.setAttribute('role', 'dialog');
+        panel.innerHTML = `<select aria-label="Search Scope Selector."><option>All folders</option><option selected>Current folder</option><option>Subfolders</option></select>
+          <button aria-label="Search">Search</button>`;
+        document.body.appendChild(panel);
+        panel.querySelector('button').addEventListener('click', () => {
+          scope = panel.querySelector('select').selectedOptions[0].text; panel.remove(); setTimeout(draw, 200); });
+      });
+      const x = document.getElementById('exit');
+      if (x) x.addEventListener('click', () => { query = ''; box.value = ''; draw(); });
+    };
+    box.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return;
+      query = box.value; scope = 'Current folder'; window.__mock.searches.push(query); setTimeout(draw, 200);
+    });
+  })();
   for (const id of ['to', 'cc']) {
     const well = document.getElementById(id);
     const loose = () => [...well.childNodes].reverse().find(n => n.nodeType === 3 && n.textContent.trim());
@@ -62,6 +103,15 @@
     document.getElementById('body').innerHTML = '<div id="signature"><p>-- Sample Signature</p></div>';
   });
   document.getElementById('send').addEventListener('click', () => {
+    // __mock.sendingNotice: as live, a "Sending..." notice with Undo shows while
+    // the message goes, and the compose closes a moment later.
+    if (window.__mock.sendingNotice && !window.__mock.__noticed) {
+      window.__mock.__noticed = true;
+      const n = document.createElement('div'); n.setAttribute('role', 'alert'); n.id = 'notice';
+      n.textContent = 'Sending... Undo'; document.body.appendChild(n);
+      setTimeout(() => { document.getElementById('send').click(); n.remove(); }, 1500);
+      return;
+    }
     window.__mock.sent.push({ to: recipients('to').join(', '), cc: recipients('cc').join(', '),
       looseTo: loose('to'), looseCc: loose('cc'),
       subject: document.getElementById('MSG_1_SUBJECT').value, body: document.getElementById('body').innerHTML });

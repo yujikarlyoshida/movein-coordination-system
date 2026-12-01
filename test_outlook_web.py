@@ -778,3 +778,133 @@ if __name__ == "__main__":
 
     print(f"\n{passed} passed, {failed} failed")
     raise SystemExit(1 if failed else 0)
+
+
+# The all-folder search, as mapped live (structure only): #topSearchInput run
+# with Enter, scope back at the current folder on every search, a "Search
+# filters, <scope>, ..." panel with "Search Scope Selector." and its own Search
+# button, results as the same rows, "Exit search" to go back. Here a welcome
+# for 0612 was sent from Sent Items, outside the Move ins folder.
+SEARCH_PAGE = FOLDER_PAGE.replace("<div role=\"listbox\" id=\"list\"></div>", """
+<input id="topSearchInput" role="combobox"><div id="searchbar"></div>
+<div role="listbox" id="list"></div>""").replace("</script></body></html>", r"""
+threads['C-S612'] = { subject: 'The Property | Welcome Home #0612', label: 'Welcome Home #0612', folder: 'Sent Items',
+                      msgs: [{ who: 'Team Mate', when: ago(60 * 20), body: 'Hello Resident Mike, welcome home!' }] };
+let scope = 'Current folder', query = '';
+const box = document.getElementById('topSearchInput'), bar = document.getElementById('searchbar');
+const realRender = renderRows;
+renderRows = function () {
+  if (!query) { const away = {}; for (const [k, t] of Object.entries(threads)) if (t.folder) { away[k] = t; delete threads[k]; }
+                realRender(); Object.assign(threads, away); return; }
+  const list = document.getElementById('list'); list.innerHTML = '';
+  for (const [id, t] of Object.entries(threads)) {
+    if (scope !== 'All folders' && t.folder === 'Sent Items') continue;
+    if (!(t.subject + ' ' + t.label).includes(query)) continue;
+    const row = document.createElement('div');
+    row.setAttribute('role', 'option'); row.setAttribute('data-convid', id); row.setAttribute('aria-label', t.label);
+    const m = t.msgs[t.msgs.length - 1];
+    // As live: a sender line, subject then time (search splits the subject where the term is highlighted), preview.
+    const subj = t.subject.split(query).join('<span class="hl">' + query + '</span>');
+    row.innerHTML = '<div><div><span title="mate@example.invalid">' + m.who + '</span></div><div><div>' + subj + '</div><span title="' + m.when + '">5:00 PM</span></div><div>' + m.body + '</div></div>';
+    row.addEventListener('click', () => openThread(id)); list.appendChild(row);
+  }
+  bar.innerHTML = '<button id="filters" aria-label="Search filters, ' + (scope === 'All folders' ? 'All folders' : 'Move ins') +
+                  ', 0 other filters applied">F</button><button aria-label="Exit search" id="exit">x</button>';
+  document.getElementById('filters').addEventListener('click', () => {
+    const p = document.createElement('div'); p.setAttribute('role', 'dialog');
+    p.innerHTML = '<select aria-label="Search Scope Selector."><option>All folders</option><option selected>Current folder</option></select><button aria-label="Search">Search</button>';
+    document.body.appendChild(p);
+    p.querySelector('button').addEventListener('click', () => { scope = p.querySelector('select').selectedOptions[0].text; p.remove(); setTimeout(renderRows, 150); });
+  });
+  document.getElementById('exit').addEventListener('click', () => { query = ''; box.value = ''; bar.innerHTML = ''; window.exits = (window.exits || 0) + 1; renderRows(); });
+};
+box.addEventListener('keydown', e => { if (e.key === 'Enter') { query = box.value; scope = 'Current folder'; setTimeout(renderRows, 150); } });
+</script></body></html>""")
+
+
+def test_searching_all_folders_finds_a_welcome_sent_from_elsewhere():
+    if _skip_without_webkit():
+        return
+    import outlook_web
+
+    view = _load_page(SEARCH_PAGE)
+    reader = outlook_web.OutlookWebReader(view, wait=10)
+    records = reader.read_pass()
+    assert _verdicts(records)["0612"] == Verdict.NEEDS_OUTREACH
+    opens = outlook_web.run_js(view, "window.opens")
+    extra = reader.search("612")
+    # Read from the rows: nothing is opened (found live, a thread opened from
+    # search could show another thread's messages under its subject). The
+    # lease's own thread is known from the folder and left out.
+    assert outlook_web.run_js(view, "window.opens") == opens
+    assert [r["conv_id"] for r in extra] == ["C-S612"]
+    assert _verdicts(records + extra)["0612"] == Verdict.HANDLED
+    # Search is left, so the next pass finds the folder as it was.
+    assert outlook_web.run_js(view, "window.exits") == 1
+
+
+def test_a_search_left_at_the_current_folder_is_not_trusted():
+    # If the scope cannot be set to All folders, the search finds nothing
+    # rather than "nothing there".
+    if _skip_without_webkit():
+        return
+    import outlook_web
+
+    view = _load_page(SEARCH_PAGE.replace("<option>All folders</option>", ""))
+    reader = outlook_web.OutlookWebReader(view, wait=3)
+    reader.read_pass()
+    try:
+        reader.search("612")
+    except outlook_web.NotReady:
+        pass
+    else:
+        raise AssertionError("a current-folder search was taken as all folders")
+
+
+def test_a_lease_copy_found_in_another_folder_is_never_evidence():
+    # A second copy of the lease (another folder, its own conversation) reads
+    # like a lease and is left out, whatever else its preview says.
+    if _skip_without_webkit():
+        return
+    import outlook_web
+
+    page = SEARCH_PAGE.replace("let scope = 'Current folder'", """threads['C-COPY'] = { subject: 'Welcome Home 0612', folder: 'Sent Items',
+  label: "Welcome Home 0612 Hi Team, This resident's lease has been generated. Apartment Number: #612",
+  msgs: [{ who: 'Team Mate', when: ago(60 * 2), body: "Hi Team, This resident's lease has been generated. Apartment Number: #612" }] };
+let scope = 'Current folder'""")
+    view = _load_page(page)
+    reader = outlook_web.OutlookWebReader(view, wait=10)
+    records = reader.read_pass()
+    extra = reader.search("612")
+    assert [r["conv_id"] for r in extra] == ["C-S612"]
+
+
+def test_a_row_without_an_exact_time_is_never_evidence():
+    if _skip_without_webkit():
+        return
+    import outlook_web
+
+    view = _load_page(SEARCH_PAGE.replace("<span title=\"' + m.when + '\">5:00 PM</span>", "<span>Sat</span>"))
+    reader = outlook_web.OutlookWebReader(view, wait=10)
+    records = reader.read_pass()
+    assert reader.search("612") == []
+
+
+def test_a_welcome_for_another_unit_that_mentions_this_number_is_not_evidence():
+    # Found live: every welcome from one template mentioned one unit's number in its text,
+    # and an all-folder search for that unit read them as its welcome. The
+    # unit has to be in the subject.
+    if _skip_without_webkit():
+        return
+    import outlook_web
+
+    page = SEARCH_PAGE.replace("subject: 'The Property | Welcome Home #0612', label: 'Welcome Home #0612'",
+                               "subject: 'The Property | Welcome Home #0735', label: 'Welcome Home #0735 612'").replace(
+                               "body: 'Hello Resident Mike, welcome home!'", "body: 'Hello, our office is Suite 612. Welcome home!'")
+    assert page != SEARCH_PAGE
+    view = _load_page(page)
+    reader = outlook_web.OutlookWebReader(view, wait=10)
+    records = reader.read_pass()
+    extra = reader.search("612")
+    assert [r["conv_id"] for r in extra] == ["C-S612"]
+    assert _verdicts(records + extra)["0612"] == Verdict.NEEDS_OUTREACH

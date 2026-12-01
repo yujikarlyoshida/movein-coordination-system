@@ -289,6 +289,19 @@ MAIL_FOLDER = "Move ins"
 # this is cheap; 15 minutes feels live without being noisy.
 REFRESH_INTERVAL_SECONDS = 15 * 60
 
+# Open units are also searched for across every mail folder (a welcome sent from
+# another folder, a teammate's note filed elsewhere). Each lease email's search
+# is kept this long before it is run again, and at most this many run per check,
+# so a check stays quick and the Outlook tab is not kept busy.
+UNIT_SEARCH_MINUTES = 30
+UNIT_SEARCH_PER_CHECK = 3
+UNIT_SEARCH_MAX_OPENS = 6  # result rows used per search (read from the list, never opened)
+
+# Microsoft Copilot in Outlook as a last-resort pointer (copilot.py): one unit
+# per check, once per lease email, at most copilot.DAILY_LIMIT a day. It can
+# only turn "Needs outreach" into "Check"; never into "Handled".
+COPILOT_ENABLED = True
+
 # Run continuously in the background from login, until explicitly paused.
 #
 # Pausing is deliberately persistent: it survives a restart and a reboot, because

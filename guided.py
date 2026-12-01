@@ -444,6 +444,94 @@ class Guided:
     def _who(job, position: int) -> str:
         return "the resident" if len(job.residents) == 1 else f"resident {position}"
 
+    # -- already there? ------------------------------------------------------------
+    #
+    # Before anything is added or sent, each system is searched for the resident
+    # by email address (the one identity every system shares; names repeat and
+    # a unit's previous resident can still be listed). Found: that resident is
+    # left alone and the step says where it was found. A search that cannot be
+    # confirmed stops the step: "not found" is only believed when the system's
+    # own results say so.
+
+    # RiseIO's global search (mapped live: /app/search?query=..., resident rows
+    # are app.resident-profile links reading "<unit> <name> <email> <phone>").
+    _RISE_SEARCH_GO = "location.assign(location.origin + '/app/search?query=' + encodeURIComponent(D.q));"
+    _RISE_FOUND = r"""
+      const here = new URLSearchParams(location.search).get('query') === D.q && document.readyState === 'complete';
+      let idle = true;
+      try { idle = angular.element(document.body).injector().get('$http').pendingRequests.length === 0; }
+      catch (e) { idle = typeof angular === 'undefined'; }
+      const q = D.q.toLowerCase();
+      const links = G.all('[ui-sref^="app.resident-profile"]').filter(G.shown);
+      const same = links.filter(a => G.text(a).toLowerCase().split(/\s+/).includes(q));
+      return JSON.stringify({ ok: true, settled: here && idle, sig: links.length + '/' + same.length,
+        units: same.map(a => (G.text(a).match(/^\s*(\d{1,5})\b/) || ['', ''])[1]) });"""
+
+    # Xfinity's residents search (mapped live: residents_hero_search_input, cards
+    # residents-list-card with resident-email and resident-unit-name, a header
+    # "N SEARCH RESULT(S)", and "No residents found" when empty).
+    _XF_SEARCH = (r"""const box = G.native(G.one('prism-input-text[data-testid="residents_hero_search_input"]'));"""
+                  r"""if (!box || box.tagName !== 'INPUT') throw new Error('the Xfinity resident search is not drawn yet');"""
+                  r"""G.type(box, D.q);""")
+    _XF_FOUND = r"""
+      const head = G.text(G.one('[data-testid="residents_hero_active_filters_text"]'));
+      const n = (head.match(/(\d+)\s+search result/i) || [])[1];
+      const cards = G.all('[data-testid="residents-list-card"]').filter(G.shown);
+      const none = G.all('prism-text,span,p,div').some(x => G.shown(x) && !x.children.length && /no residents found/i.test(x.textContent || ''));
+      const q = D.q.toLowerCase();
+      const same = cards.filter(c => G.text(G.all('[data-testid="resident-email"]', c)[0]).toLowerCase() === q);
+      const settled = n !== undefined && ((+n === 0 && none) || (+n > 0 && cards.length === +n));
+      return JSON.stringify({ ok: true, settled, sig: String(n) + '/' + cards.length + '/' + same.length,
+        units: same.map(c => (G.text(G.all('[data-testid="resident-unit-name"]', c)[0]).match(/\d+/) || [''])[0]) });"""
+    _XF_CLEAR = (r"""const c = G.one('[data-testid="residents_hero_clear_button"]');"""
+                 r"""if (c && G.shown(c)) { G.press(c); } else { const b = G.native(G.one('prism-input-text[data-testid="residents_hero_search_input"]'));"""
+                 r""" if (b && b.tagName === 'INPUT') G.type(b, ''); }""")
+
+    def _settle(self, site: str, test_body: str, q: str, what: str) -> list[str]:
+        """Read a search's results until two reads a second apart agree and the
+        page says it is done. Units of the residents whose email matches."""
+        import outlook_web
+
+        outlook_web.pause(1.5)
+        end, prev = time.monotonic() + max(self.wait, 20), None
+        while time.monotonic() < end:
+            if self.h.skipped():
+                raise _Skipped()
+            r = self._js(site, test_body, {"q": q})
+            if not r.get("ok"):
+                raise RuntimeError(f"could not read {what}: {r.get('detail', 'no answer')}")
+            if r.get("settled"):
+                if prev is not None and prev == r.get("sig"):
+                    return [u for u in r.get("units", [])]
+                prev = r.get("sig")
+            else:
+                prev = None
+            outlook_web.pause(1.0)
+        raise RuntimeError(f"could not confirm whether the resident is already in {what}; "
+                           "check there by hand before adding anyone")
+
+    def _in_riseio(self, email: str) -> list[str]:
+        """Units in RiseIO with a resident at this email address ([] if none)."""
+        self._do("riseio", self._RISE_SEARCH_GO, {"q": email})
+        return self._settle("riseio", self._RISE_FOUND, email, "RiseIO")
+
+    def _in_xfinity(self, email: str) -> list[str]:
+        """Units in Xfinity with a resident at this email address ([] if none).
+        Starts and ends on the residents page, with the search cleared."""
+        self._do("xfinity", self._XF_SEARCH, {"q": email})
+        try:
+            return self._settle("xfinity", self._XF_FOUND, email, "Xfinity")
+        finally:
+            try:
+                self._do("xfinity", self._XF_CLEAR)
+            except Exception:  # noqa: BLE001 -- clearing the search is best effort
+                pass
+
+    @staticmethod
+    def _found_note(who: str, system: str, units: list[str]) -> str:
+        where = ", ".join(sorted({u.lstrip("0") or u for u in units if u})) or "a unit"
+        return f"{who[0].upper() + who[1:]} is already in {system} (unit {where}); left as is."
+
     # -- RiseIO ----------------------------------------------------------------
 
     # The Move into Unit dialog: a dialog that says so. Found live: any visible
@@ -455,9 +543,15 @@ class Guided:
         """Fill Add Resident; you press Create New Resident, then Confirm Move-In."""
         bday = getattr(config, "PLACEHOLDER_BIRTHDAY", {"day": 1, "month": "January", "year": 1923})
         by_app = 0
+        already: list[str] = []
         for position, r in enumerate(job.residents, start=1):
             who = self._who(job, position)
             self.h.show_tab("riseio")
+            found = self._in_riseio(r["email"])
+            if found:
+                already.append(self._found_note(who, "RiseIO", found))
+                self.h.progress("riseio", "running", already[-1])
+                continue
             add_shown = "G.all('[ui-sref=\"app.resident-edit\"]').some(e => G.shown(e) && /add\\s+resident/i.test(G.text(e)))"
             if not self._yes("riseio", add_shown):
                 self._do("riseio", "location.assign(location.origin + '/app/resident');")
@@ -519,12 +613,15 @@ class Guided:
                 + ("The move-in date is filled in. " if dated else f"Enter the move-in date {r.get('move_in', '')}. ")
                 + "Check it, then press Confirm Move-In.",
                 f"!{self._RISE_DIALOG}")
-        n = len(job.residents)
+        n = len(job.residents) - len(already)
+        if not n:
+            return " ".join(already) + " Nothing was added to RiseIO."
         who_pressed = ("you pressed the final buttons" if not by_app else
                        "the app pressed Create New Resident, you confirmed each move-in" if by_app == n else
                        f"the app pressed Create New Resident for {by_app}, you for {n - by_app}; you confirmed each move-in")
         return (f"{n} resident(s) created and moved in; {who_pressed}"
-                + (", activation email sent" if job.send_activation_email else ", no activation email"))
+                + (", activation email sent" if job.send_activation_email else ", no activation email")
+                + ("".join(" " + a for a in already)))
 
     def _riseio_create(self, job, who: str) -> None:
         """Press Create New Resident once, then wait for RiseIO's answer."""
@@ -570,6 +667,7 @@ class Guided:
     def xfinity(self, job) -> str:
         """Fill step 1, continue; each later screen is recorded and handed to you; you press Save."""
         by_app = 0
+        already: list[str] = []
         for position, r in enumerate(job.residents, start=1):
             who = self._who(job, position)
             self.h.show_tab("xfinity")
@@ -581,6 +679,11 @@ class Guided:
             self._xfinity_to_residents()
             here = self._js("xfinity", "return JSON.stringify({ ok: true, path: location.pathname });").get("path", "")
             settings.remember_xfinity_residents(here)
+            found = self._in_xfinity(r["email"])
+            if found:
+                already.append(self._found_note(who, "Xfinity", found))
+                self.h.progress("xfinity", "running", already[-1])
+                continue
             self._do("xfinity", "G.press(G.one('prism-button[data-testid=\"residents_hero_add_button\"]'));")
             self._until("xfinity", self._XF.format("first-name"), "the Add resident wizard")
             self._do("xfinity",
@@ -652,11 +755,13 @@ class Guided:
                     break
             else:
                 raise RuntimeError("the wizard went on longer than expected; finish it by hand")
-        n = len(job.residents)
+        n = len(job.residents) - len(already)
+        if not n:
+            return " ".join(already) + " Nothing was added to Xfinity."
         return f"{n} resident(s) added; " + (
             "you pressed Save" if not by_app else
             "the app pressed Save resident after each review read back exactly" if by_app == n else
-            f"the app pressed Save resident for {by_app}, you for {n - by_app}")
+            f"the app pressed Save resident for {by_app}, you for {n - by_app}") + "".join(" " + a for a in already)
 
     def _xfinity_save(self, job, who: str) -> None:
         """Press Save resident once, then wait for Xfinity's answer."""
@@ -900,9 +1005,14 @@ if (hits.length !== 1) return JSON.stringify({ ok: true, pressed: false, n: hits
 hits[0].click();
 return JSON.stringify({ ok: true, pressed: true });
 """
-    # Anything Outlook says instead of sending, by its words.
+    # What Outlook says after Send. Found live: a send that went out was logged
+    # "refused" because Outlook's own progress notice ("Sending...", with Undo)
+    # is an alert too. Only a new message that is not progress counts.
     _OW_SAID = ("return JSON.stringify({ ok: true, text: G.all('[role=alertdialog],[role=dialog],[role=alert]')"
-                ".filter(G.shown).map(G.text).filter(t => t && t.length > 3)[0] || '' });")
+                ".filter(G.shown).map(G.text).filter(t => t && t.length > 3 && !(D.before || []).includes(t)"
+                " && !/\\b(sending|sent|undo|saving|saved|draft)\\b/i.test(t))[0] || '' });")
+    _OW_ALERTS = ("return JSON.stringify({ ok: true, texts: G.all('[role=alertdialog],[role=dialog],[role=alert]')"
+                  ".filter(G.shown).map(G.text).filter(t => t && t.length > 3) });")
 
     def _outlook_send(self, job, data: dict) -> None:
         """Check everything once more, press Send once, and wait for Outlook to
@@ -919,21 +1029,25 @@ return JSON.stringify({ ok: true, pressed: true });
         if not same:
             raise RuntimeError("Not sent: the message changed during the countdown. It is still open in the "
                                "Email tab for you to check and send.")
+        before = self._js("outlook", self._OW_ALERTS).get("texts", [])
         got = self._js("outlook", self._OW_PRESS_SEND)
         if not got.get("pressed"):
             raise RuntimeError(f"Not sent: {got.get('n', 0)} Send buttons were showing, not one. "
                                "The message is still open in the Email tab.")
         self._log(job, "outlook", "pressed Send")
         end = time.monotonic() + self.confirm_timeout
+        heard = ""
         while time.monotonic() < end:
             if not self._yes("outlook", self._OW_BODY):
                 self._log(job, "outlook", "sent")
                 return
-            said = self._js("outlook", self._OW_SAID).get("text")
-            if said:
+            said = self._js("outlook", self._OW_SAID, {"before": before}).get("text")
+            # A refusal stays while the message stays open; read it twice.
+            if said and said == heard:
                 self._log(job, "outlook", "refused")
                 raise RuntimeError(f"Outlook did not send the welcome email: it said \"{said[:160]}\". "
                                    "It was pressed once and not again.")
+            heard = said or ""
             outlook_web.pause(0.5)
         self._log(job, "outlook", "no answer")
         raise RuntimeError(f"Outlook did not take the welcome email within {int(self.confirm_timeout)} seconds. "
@@ -954,6 +1068,20 @@ return JSON.stringify({ ok: true, pressed: true });
         # body-only check let a run fill a half-written draft a second time.
         if self._yes("outlook", self._OW_IN_PROGRESS):
             raise RuntimeError("a message is already open in the Email tab; send or discard it, then try again")
+        # Already welcomed? Search every folder for each address; a welcome for
+        # this unit to any of them means this step is done. Unconfirmed: stop.
+        import outlook_web
+
+        reader = outlook_web.OutlookWebReader(self.h.views["outlook"], wait=max(self.wait, 15))
+        for address in data["to"]:
+            try:
+                sent = reader.welcome_sent(address, job.unit)
+            except (outlook_web.NotReady, TimeoutError) as exc:
+                raise RuntimeError("could not confirm in Outlook whether a welcome was already sent "
+                                   f"({exc}); check Sent Items by hand before sending") from exc
+            if sent:
+                return (f"A welcome for unit {job.unit.lstrip('0') or job.unit} to this resident is already in "
+                        "Outlook; nothing new was written.")
         if not self._yes("outlook", self._OW_BODY):
             self._do("outlook",
                      "const b = G.all('button,[role=button]').find(e => G.shown(e) && "

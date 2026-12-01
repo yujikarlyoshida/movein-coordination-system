@@ -952,3 +952,72 @@ if __name__ == "__main__":
 
     print(f"\n{passed} passed, {failed} failed")
     raise SystemExit(1 if failed else 0)
+
+
+# -- not every move-in email is a leasing notice --------------------------------
+# Found live: booking confirmations and a leasing agent's note to the resident
+# were flagged as leases ("No resident details could be read"), only because
+# the word "transfer" appeared ("set up/transfer your utilities"). Decided from
+# the content, never the subject.
+
+def _from_leasing(body, subject="Move In"):
+    return {"id": "x1", "conv_id": "c1", "subject": subject, "body": body,
+            "sender": "leasing.manager@example.com", "sender_name": "", "received": "2026-11-20T10:00:00Z"}
+
+
+def test_booking_confirmations_are_not_leases():
+    for body in (
+        "New Booking Request for Move In / Out Elevator Reservation. A booking for Move In / Out was made. "
+        "Bookings are non-transferable.",
+        "Your reservation has been confirmed: Move-out Elevator Reservation, 12/01/2026 9:00 AM. Transfer of "
+        "the booking is not allowed.",
+        "Elevator reservation confirmation for unit 0735. Please note reservations are not transferable.",
+        "Your booking for the freight elevator has been reserved. Roommate access included.",
+    ):
+        assert triggers.build_trigger(_from_leasing(body)) is None, body
+
+
+def test_a_note_to_the_resident_about_their_move_in_is_not_a_lease():
+    body = ("Hi Sample, your lease start date is 12/04/2026 and your keys will be ready at the office. "
+            "Your new apartment is 1415. Before your move-in date, please set up/transfer your electric "
+            "and internet service.")
+    assert triggers.build_trigger(_from_leasing(body, subject="Getting ready for your move in")) is None
+
+
+def test_transfer_about_utilities_is_not_a_unit_transfer():
+    assert not triggers.mentions_trigger_event("Remember to start, stop or transfer your service with the utility.")
+    assert not triggers.mentions_trigger_event("Please transfer your internet account before move-in.")
+    assert triggers.mentions_trigger_event("Resident Oscar is transferring from 0512 to 0735 on 12/01.")
+    assert triggers.mentions_trigger_event("Unit transfer approved for 0735.")
+
+
+def test_a_lease_notice_with_its_field_block_is_never_set_aside():
+    # Even when the notice itself mentions an elevator reservation.
+    body = ("Hi Team,\nThis resident's lease has been generated. Please remind them to make an elevator "
+            "reservation.\n\nName: Resident Oscar\nEmail: r-oscar@test.invalid\nApartment Number: #0735\n"
+            "Lease Start Date: 12/01/2026\n")
+    assert triggers.build_trigger(_from_leasing(body)) is not None
+
+
+def test_a_unit_named_only_in_the_text_is_read_from_the_text():
+    # Found live: "The residents below are transferring into 324 on 11/06.",
+    # answered "added to platforms" in the same thread, showed as an unreadable
+    # "?" row instead of a handled unit.
+    note = dict(_from_leasing("Hi everyone!\n\nThe residents below are transferring into 324 on 11/06.\n",
+                              subject="Transfer Move In | Unit 324"), id="t1", conv_id="T")
+    reply = {"id": "t2", "conv_id": "T", "subject": "RE: Transfer Move In | Unit 324",
+             "body": "Hi,\n\nResident added to platforms.\n\nThank you,", "sender": "",
+             "sender_name": "Team Mate", "received": "2026-11-20T15:00:00Z"}
+    (r,) = [x for x in rules.evaluate([note, reply]) if x.unit != "?"]
+    assert r.unit == "0324" and r.verdict is Verdict.HANDLED
+    # Without the reply it is a unit to check, never a "?" row.
+    (r,) = rules.evaluate([note])
+    assert r.unit == "0324" and r.verdict is Verdict.UNCLEAR
+    assert any("read from its text" in p for p in r.problems)
+
+
+def test_a_unit_is_not_guessed_from_conflicting_text():
+    assert triggers.unit_from_text("Moving from Unit 0512 to Unit 0735") == ""
+    assert triggers.unit_from_text("transferring into 324", "Move In | Unit 325") == ""
+    assert triggers.unit_from_text("Call 201-555-0101 by 3:30 PM on 11/06/2026") == ""
+    assert triggers.unit_from_text("transferring into 324", "Transfer Move In | Unit 324") == "0324"

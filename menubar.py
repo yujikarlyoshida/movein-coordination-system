@@ -138,6 +138,49 @@ def notify(title: str, subtitle: str, message: str) -> None:
         traceback.print_exc()
 
 
+def _on_main(fn, timeout: float = 5.0):
+    """From a worker thread: run fn on the main thread and return its result."""
+    from PyObjCTools import AppHelper
+
+    box, done = {}, threading.Event()
+
+    def call():
+        try:
+            box["value"] = fn()
+        finally:
+            done.set()
+
+    AppHelper.callAfter(call)
+    done.wait(timeout)
+    return box.get("value")
+
+
+def rules_date(received: str) -> str:
+    """'November 28, 2026' from a message timestamp, or '' if unreadable."""
+    import rules
+
+    when = rules.parse_received(received)
+    return f"{when:%B} {when.day}, {when.year}" if when else ""
+
+
+def rules_cited_only_before(records: list[dict], subject: str, since: str) -> bool:
+    """True when the search for a subject Copilot named found that email, and
+    every copy is older than the lease (`since`, less the clock skew)."""
+    import mailsource
+    import rules
+    from datetime import timedelta
+
+    cutoff = rules.parse_received(since)
+    if cutoff is None:
+        return False
+    cutoff -= timedelta(minutes=config.EVIDENCE_CLOCK_SKEW_MINUTES)
+    want = " ".join(subject.lower().split()).rstrip(".")
+    named = [m for m in mailsource.owa_messages(records)
+             if want and want in " ".join((m.get("subject") or "").lower().split())]
+    dated = [rules.parse_received(m.get("received")) for m in named]
+    return bool(named) and all(d is not None and d < cutoff for d in dated)
+
+
 class TriageDelegate(NSObject):
     """
     Owns the status item and the menu.
@@ -185,6 +228,8 @@ class TriageDelegate(NSObject):
         # Opening a lease email for you: the reader keeps its hands off while
         # you read it (see _outlook_hands_off).
         self._conv_of = {}
+        # Lease email id -> (time.monotonic(), records) from the all-folder search.
+        self._unit_search = {}
         self._viewing_since = None
         # A check in progress, for the board's bar: {"pct", "text"}, or None.
         self._progress = None
@@ -529,6 +574,110 @@ class TriageDelegate(NSObject):
                 self._wake.clear()
 
     @objc.python_method
+    @objc.python_method
+    def _search_open_units(self, reader, results) -> list[dict]:
+        """
+        Records from searching every mail folder for each open unit's number.
+        Each lease email's search is kept UNIT_SEARCH_MINUTES; at most
+        UNIT_SEARCH_PER_CHECK new searches run per check, oldest leases first
+        among those never searched. Stops quietly when you start using Outlook
+        or it is not ready: the units stay as the folder alone showed them.
+        """
+        import outlook_web
+        from models import Verdict
+
+        keep = getattr(config, "UNIT_SEARCH_MINUTES", 30) * 60
+        budget = getattr(config, "UNIT_SEARCH_PER_CHECK", 3)
+        now = time.monotonic()
+        live = {r.trigger_id for r in results if r.trigger_id}
+        self._unit_search = {k: v for k, v in self._unit_search.items() if k in live}
+        out: list[dict] = []
+        open_units = [r for r in results if r.trigger_id and r.unit.strip("?").strip()
+                      and r.verdict in (Verdict.NEEDS_OUTREACH, Verdict.UNCLEAR)]
+        for r in sorted(open_units, key=lambda r: r.trigger_id in self._unit_search):
+            cached = self._unit_search.get(r.trigger_id)
+            if cached and now - cached[0] < keep:
+                out.extend(cached[1])
+                continue
+            if budget <= 0 or self._outlook_hands_off():
+                if cached:
+                    out.extend(cached[1])
+                continue
+            budget -= 1
+            try:
+                found = reader.search(r.unit.lstrip("0") or r.unit,
+                                      max_opens=getattr(config, "UNIT_SEARCH_MAX_OPENS", 6))
+            except (outlook_web.InUse, outlook_web.NotReady, TimeoutError) as exc:
+                native_window._trace("unit search", f"{r.unit}: not run ({type(exc).__name__})")
+                if cached:
+                    out.extend(cached[1])
+                continue
+            except Exception as exc:  # noqa: BLE001 -- a search never sinks a check
+                native_window._trace("unit search", f"{r.unit}: FAILED {type(exc).__name__}")
+                continue
+            self._unit_search[r.trigger_id] = (now, found)
+            native_window._trace("unit search", f"{r.unit}: {reader.last_search_opened} result row(s) from other threads: "
+                                 + "; ".join(f"{m.get('received_text')} welcome={'welcome' in (m.get('subject') or '').lower()} "
+                                             f"len={len(m.get('subject') or '')}" for m in found))
+            out.extend(found)
+        return out
+
+    @objc.python_method
+    def _copilot_hints(self, results) -> set:
+        """Lease emails Copilot said look done (see rules.with_copilot_hints)."""
+        import copilot
+
+        return {r.trigger_id for r in results if r.trigger_id and copilot.asked(r.trigger_id) == "yes"}
+
+    @objc.python_method
+    def _ask_copilot(self, reader, results) -> list[dict]:
+        """
+        One question per check at most, about one unit still needing outreach
+        after its all-folder search, never twice for the same lease email, and
+        at most copilot.DAILY_LIMIT a day. If Copilot names an email, the app
+        searches for it and reads it itself; the rules decide. Returns the
+        records found that way.
+        """
+        import browser
+        import copilot
+        import outlook_web
+        from models import Verdict
+
+        if not getattr(config, "COPILOT_ENABLED", True) or self._outlook_hands_off() or not copilot.may_ask():
+            return []
+        waiting = [r for r in results if r.verdict is Verdict.NEEDS_OUTREACH and r.trigger_id
+                   and r.trigger_id in self._unit_search and copilot.asked(r.trigger_id) is None]
+        if not waiting:
+            return []
+        r = waiting[0]
+        when = rules_date(r.trigger_received)
+        try:
+            verdict, subject = copilot.ask(self.webview, r.unit, when,
+                                           show=lambda: _on_main(lambda: browser.show_without_focus("outlook")),
+                                           restore=lambda token: _on_main(lambda: browser.restore(token)))
+        except (copilot.Unavailable, RuntimeError, TimeoutError) as exc:
+            native_window._trace("copilot", f"{r.unit}: not asked ({exc})")
+            return []
+        native_window._trace("copilot", f"{r.unit}: {verdict}, {'names an email' if subject else 'names no email'}")
+        found: list[dict] = []
+        if subject and not self._outlook_hands_off():
+            try:
+                found = reader.search(subject, max_opens=3)
+            except (outlook_web.InUse, outlook_web.NotReady, TimeoutError) as exc:
+                native_window._trace("copilot", f"{r.unit}: its email not searched ({type(exc).__name__})")
+        # Checked against what the app can read: an email Copilot named that is
+        # older than this lease (a unit's previous resident) disproves a "yes".
+        # Found live: Copilot answered yes for an open unit citing a welcome from the
+        # year before. A "yes" the app cannot check stays a hint (-> Check).
+        if verdict == "yes" and subject and rules_cited_only_before(found, subject, r.trigger_received):
+            verdict = "refuted"
+            native_window._trace("copilot", f"{r.unit}: the email it named is older than this lease; not a hint")
+        copilot.note_asked(r.trigger_id, verdict)
+        if found:
+            stamp, earlier = self._unit_search.get(r.trigger_id, (time.monotonic(), []))
+            self._unit_search[r.trigger_id] = (stamp, earlier + found)
+        return found
+
     def _live_loop(self):
         """
         One pass over the folder, then wait. Waits are short while something is
@@ -584,6 +733,37 @@ class TriageDelegate(NSObject):
                 else:
                     messages = mailsource.owa_messages(records, days=reader.lookback_days)
                     results = rules.evaluate(messages)
+                    # Units still open: search every folder for them, and judge
+                    # again with whatever the search found.
+                    extra = self._search_open_units(reader, results)
+                    if extra:
+                        known = {m.get("id") for m in records if m.get("id")}
+                        records = records + [m for m in extra if not m.get("id") or m.get("id") not in known]
+                        before = {r.unit: r.verdict for r in results}
+                        messages = mailsource.owa_messages(records, days=reader.lookback_days)
+                        results = rules.evaluate(messages)
+                        for r in results:
+                            if before.get(r.unit) not in (None, r.verdict):
+                                extra_convs = {m.get("conv_id") for m in extra}
+
+                                def source(e, r=r):
+                                    hit = [m for m in messages if m.get("received") == e.received and m.get("subject") == e.subject]
+                                    convs = {m.get("conv_id") for m in hit}
+                                    return ("search row" if convs & extra_convs else "folder thread") + (
+                                        ", same thread as the lease" if any(rules.thread_id(m) == rules.thread_id(
+                                            next((x for x in messages if x.get("id") == r.trigger_id), {})) for m in hit) else "")
+
+                                why = ", ".join(f"{e.kind} dated {e.received or '?'} vs lease {r.trigger_received or '?'} from {source(e)}"
+                                                for e in r.evidence)
+                                native_window._trace("unit search", f"{r.unit}: {before[r.unit].name} -> {r.verdict.name} ({why})")
+                    # Still open after all that: Copilot, sparingly, as a pointer.
+                    more = self._ask_copilot(reader, results)
+                    if more:
+                        known = {m.get("id") for m in records if m.get("id")}
+                        records = records + [m for m in more if not m.get("id") or m.get("id") not in known]
+                        messages = mailsource.owa_messages(records, days=reader.lookback_days)
+                        results = rules.evaluate(messages)
+                    results = rules.with_copilot_hints(results, self._copilot_hints(results))
                     # Records the history log and prepares plans for the
                     # confirmation sheet. Prepares, never sends.
                     self._remember(results, staging.collect(messages))
@@ -1372,6 +1552,13 @@ def main() -> None:
                 probe = outlook_web._Probe(view, os.path.join(args.probe, name))
                 outlook_web._delegates.append(probe)
                 NSTimer.scheduledTimerWithTimeInterval_repeats_block_(0.5, True, lambda _t, p=probe: p.tick())
+            # Copilot's frame inside the Outlook tab, as "copilot".
+            import copilot
+
+            probe = outlook_web._Probe(browser.view("outlook"), os.path.join(args.probe, "copilot"),
+                                       frame_of=lambda: (copilot.frame(), browser.frame_hosts("outlook")))
+            outlook_web._delegates.append(probe)
+            NSTimer.scheduledTimerWithTimeInterval_repeats_block_(0.5, True, lambda _t, p=probe: p.tick())
 
     delegate.startWorker()
 

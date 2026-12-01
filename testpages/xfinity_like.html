@@ -70,7 +70,10 @@
   const footer = (label) => `<prism-button data-testid="resident-create-footer-back-button">Back</prism-button>
     <prism-button data-testid="resident-create-footer-continue-button">${label}</prism-button>`;
   const screens = {
-    list: () => `<prism-button data-late data-testid="residents_hero_add_button">Add resident</prism-button>`,
+    list: () => `<prism-button data-late data-testid="residents_hero_add_button">Add resident</prism-button>
+      <prism-input-text data-testid="residents_hero_search_input" placeholder="Search by resident or location"></prism-input-text>
+      <prism-button data-testid="residents_hero_clear_button">Clear</prism-button>
+      <prism-text data-testid="residents_hero_active_filters_text"></prism-text><div id="cards"></div>`,
     contact: () => `<prism-input-text label="First name" data-testid="resident-contact-details-first-name"></prism-input-text>
       <prism-input-text label="Last name" data-testid="resident-contact-details-last-name"></prism-input-text>
       <prism-input-text label="Email" type="email" data-testid="resident-contact-details-email"></prism-input-text>
@@ -86,6 +89,24 @@
         .filter(k => k !== window.__mock.reviewOmits).map(k => state[k]).join(' ')}</prism-text>`
       + `<div id="banner"></div>` + footer('Save resident'),
   };
+  // The residents search, as mapped live: cards with the resident's email and
+  // "APT n, Building 1", a "N SEARCH RESULT(S)" header, "No residents found".
+  // __mock.residents holds who is already there.
+  page.addEventListener('input', e => {
+    if (at !== 'list') return;
+    const q = (e.composedPath()[0].value || '').trim().toLowerCase();
+    window.__mock.searches = (window.__mock.searches || []).concat(q ? [q] : []);
+    const head = page.querySelector('[data-testid="residents_hero_active_filters_text"]'), cards = document.getElementById('cards');
+    setTimeout(() => {
+      if (!q) { head.textContent = ''; cards.innerHTML = ''; return; }
+      const hits = (window.__mock.residents || []).filter(r => [r.first, r.last, r.email, 'apt ' + r.unit].join(' ').toLowerCase().includes(q));
+      head.textContent = hits.length + (hits.length === 1 ? ' SEARCH RESULT' : ' SEARCH RESULTS');
+      cards.innerHTML = hits.length ? hits.map(r => `<div data-testid="residents-list-card"><prism-text data-testid="resident-name">${r.first} ${r.last}</prism-text>
+          <prism-text data-testid="resident-email">${r.email}</prism-text><prism-text data-testid="resident-unit-name">APT ${r.unit}, Building 1</prism-text>
+          <prism-text data-testid="resident-status-badge">Resident added</prism-text></div>`).join('')
+        : '<prism-text>No residents found</prism-text>';
+    }, 300);
+  });
   // The unit search: matching units appear as option buttons, like the live site.
   const UNITS = ['APT 611', 'APT 1611', 'APT 735', 'APT 1408'];
   page.addEventListener('input', e => {
@@ -120,6 +141,8 @@
   page.addEventListener('prism-click', e => {
     const id = e.target.getAttribute('data-testid');
     if (id === 'residents_hero_add_button') return show('contact');
+    if (id === 'residents_hero_clear_button') { const i = page.querySelector('[data-testid="residents_hero_search_input"]');
+      i.shadowRoot.querySelector('input').value = ''; i.shadowRoot.querySelector('input').dispatchEvent(new Event('input', { bubbles: true, composed: true })); return; }
     if (id !== 'resident-create-footer-continue-button') return;
     if (at === 'contact') {
       Object.assign(state, { first: val('resident-contact-details-first-name'), last: val('resident-contact-details-last-name'),

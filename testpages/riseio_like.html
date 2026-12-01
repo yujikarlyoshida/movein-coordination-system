@@ -7,6 +7,11 @@
      selects, ACCOUNT ACTIVATION ticked by default, "Create New Resident" as a
      div bound to postUser (as live), then a Move into Unit dialog. With
      __mock.failCreate it refuses with an alert instead. Fictional, saves nothing. -->
+<!-- The global search, as mapped live: /app/search?query=... lists resident
+     rows as app.resident-profile links reading "<unit> <name> <email> <phone>".
+     Here __mockSearch(q) stands in for the page change (tests point the app's
+     navigation at it); __mock.residents holds who is already there. -->
+<div id="search"></div>
 <div id="list"><div ui-sref="app.resident-edit" href="#" class="add">Add Resident</div></div>
 <form id="form" onsubmit="return false">
   <label>FIRST NAME <input type="text" name="firstName" data-ng-model="user.firstName"></label>
@@ -33,7 +38,17 @@
   add(document.querySelector('[data-ng-model="birthday.month"]'), ['January','February','March','April','May','June','July','August','September','October','November','December']);
   add(document.querySelector('[data-ng-model="birthday.year"]'), years);
   document.querySelector('[data-ng-model="birthday.year"]').value = '1990';
-  window.__mock = { created: [], moved: [], presses: 0 };
+  window.__mock = { created: [], moved: [], presses: 0, residents: [], searches: [] };
+  window.__mockSearch = q => {
+    window.__mock.searches.push(q);
+    history.replaceState(null, '', location.pathname + '?query=' + encodeURIComponent(q));
+    const box = document.getElementById('search'); box.innerHTML = '';
+    setTimeout(() => {
+      box.innerHTML = window.__mock.residents
+        .filter(r => [r.unit, r.first, r.last, r.email].join(' ').toLowerCase().includes(q.toLowerCase()))
+        .map(r => `<a href="#" ui-sref="app.resident-profile({ id: user.id })">${r.unit} ${r.first} ${r.last} ${r.email} (201) 555-0100</a>`).join('');
+    }, 300);
+  };
   document.querySelector('.add').addEventListener('click', e => {
     e.preventDefault();
     document.getElementById('list').style.display = 'none';

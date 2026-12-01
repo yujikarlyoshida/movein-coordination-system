@@ -539,7 +539,22 @@ def unreadable_summary(messages: list[dict], result: Result) -> str:
     return (f"words {words} (in its own text {words_own}), labels {labels}, "
             f"field block {'yes' if all(x in body for x in config.TRIGGER_FIELD_MARKERS) else 'no'}, "
             f"{'reply' if subject.startswith('re') else 'forward' if subject.startswith('fw') else 'new'}, "
-            f"{len(body)} chars, quoted part {'yes' if len(own) < len(body) else 'no'}")
+            f"{len(body)} chars, quoted part {'yes' if len(own) < len(body) else 'no'}, "
+            f"subject words {[w for w in _SHAPE_WORDS if w in subject]}, "
+            f"around the word {[_shape(x) for x in re.findall(r'.{0,30}transfer.{0,30}', body)[:3]]}")
+
+
+# Fixed words a trace may show from a subject or around a trigger word.
+_SHAPE_WORDS = ("booking", "reservation", "reserved", "confirmation", "confirmed", "request", "elevator",
+                "move in", "move-in", "move out", "move-out", "amenity", "lease", "transfer", "roommate", "cancel")
+
+
+def _shape(text: str) -> str:
+    """Words from _SHAPE_WORDS and a few function words kept, anything else masked."""
+    keep = {"non", "not", "is", "are", "the", "and", "or", "to", "of", "for", "this", "your", "a", "be", "no",
+            "transfer", "transfers", "transferred", "transferable", "transferring", "booking", "reservation",
+            "reservations", "elevator", "move", "out", "in", "refund", "refundable", "fee", "deposit", "unit", "between"}
+    return " ".join(w if w.strip(".,:;()-") in keep else "x" for w in text.split())
 
 
 def with_marks(results: list[Result], marked: set[str]) -> list[Result]:
@@ -557,3 +572,18 @@ def with_marks(results: list[Result], marked: set[str]) -> list[Result]:
             r = replace(r, verdict=Verdict.HANDLED, evidence=[Evidence("marked_by_you", "", "")])
         out.append(r)
     return out
+
+
+def with_copilot_hints(results: list[Result], hinted: set) -> list[Result]:
+    """
+    Units Copilot said look done, while the emails the app can read say
+    otherwise: "Needs outreach" becomes "Check", so a person looks before a
+    second welcome, resident or entry is made. Never further: a hint can not
+    mark anything handled.
+    """
+    from dataclasses import replace
+
+    note = "Copilot found signs this may already be done; look before adding anyone"
+    return [replace(r, verdict=Verdict.UNCLEAR, problems=[*r.problems, note])
+            if r.trigger_id in hinted and r.verdict is Verdict.NEEDS_OUTREACH else r
+            for r in results]

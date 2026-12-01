@@ -62,6 +62,10 @@ class Trigger:
     # lease is out of scope: shown as skipped, never staged.
     corporate: list[str] = field(default_factory=list)
 
+    # The unit read from the email's own words when it has no field block
+    # ("transferring into 324"); see unit_from_text.
+    text_unit: str = ""
+
     @property
     def units(self) -> list[str]:
         """Distinct units mentioned, canonical four-digit form."""
@@ -69,6 +73,8 @@ class Trigger:
         for r in self.residents:
             if r.unit and r.unit not in seen:
                 seen.append(r.unit)
+        if not seen and self.text_unit:
+            seen.append(self.text_unit)
         return seen
 
 
@@ -113,20 +119,92 @@ def is_team_account(address: str, name: str = "") -> bool:
         bool(name.strip()) and _normalise_name(name) in wanted)
 
 
+def has_field_block(body: str) -> bool:
+    """The leasing notice's own field block (Apartment Number, Lease Start Date)."""
+    text = body.lower()
+    return all(marker in text for marker in config.TRIGGER_FIELD_MARKERS)
+
+
+# Other email about a move-in that is not a leasing notice, judged by what it
+# says, never by its subject. Found live: booking confirmations (elevator,
+# move-in and move-out reservations) and an agent's note to the resident ("your
+# lease start date is ..., set up/transfer your utilities") were flagged as
+# leases, through the word "transfer".
+_BOOKING = re.compile(
+    r"\b(?:booking|reservation)\s+(?:request|confirm\w*|approved|received|details|cancel\w*|reminder)\b"
+    r"|\b(?:elevator|freight|loading dock|move[- ]?in\s*/\s*out|move[- ]?(?:in|out)|amenity)\s+(?:reservation|booking)s?\b"
+    r"|\byour\s+(?:booking|reservation)\b|\b(?:a|new)\s+booking\s+(?:for|request)\b"
+    r"|\b(?:has|have)\s+been\s+(?:booked|reserved)\b",
+    re.IGNORECASE)
+_TO_RESIDENT = re.compile(
+    r"\byour\s+(?:lease\s+start\s+date|move[- ]?in(?:\s+date)?|new\s+(?:apartment|home|unit)|keys?|apartment\s+number)\s+(?:is|are|will)\b",
+    re.IGNORECASE)
+# "transfer" as utilities or a ticket term, not a resident changing units.
+_TRANSFER_NOT_EVENT = re.compile(
+    r"set\s*up\s*(?:/|or|and)\s*transfer\w*|transfer\w*\s+(?:your|the|of)\s+(?:\w+\s+){0,2}"
+    r"(?:service|services|utilit\w*|electric\w*|gas|internet|account|power|water)\b|\bnon-?transferable\b|\btransferable\b"
+    r"|\b(?:start|stop)(?:,|\s)+(?:\w+\s+)?(?:or\s+)?transfer\b",
+    re.IGNORECASE)
+
+
+def not_a_lease_notice(body: str) -> str:
+    """
+    Why an email that mentions a move-in is not a leasing notice, or ''. Only
+    for email without the notice's field block: a notice with the block is
+    never set aside by these. Read from the content.
+    """
+    if has_field_block(body):
+        return ""
+    if _BOOKING.search(body):
+        return "booking"
+    if _TO_RESIDENT.search(body):
+        return "to the resident"
+    return ""
+
+
+# A unit named in running text: "Unit 324", "Apt 324", "apartment #0324",
+# "#324", "transferring into 324". Not a date, time, phone or year.
+_UNIT_IN_TEXT = re.compile(
+    r"(?:\b(?:unit|apt\.?|apartment(?:\s+number)?|suite)\s*#?\s*|#\s*|\b(?:into|moving\s+to|transferring\s+to)\s+(?:unit\s+|apt\.?\s+|#\s*)?)"
+    r"(\d{3,4})\b(?![/:.]\d|\s*(?:am|pm)\b)",
+    re.IGNORECASE)
+
+
+def unit_from_text(own_text: str, subject: str = "") -> str:
+    """
+    The one unit an email's own words name, or ''. Read from the content: the
+    subject only has to agree when it names a unit too. Several different
+    units, or a subject that disagrees, give '' (a person looks).
+    """
+    units = {normalise_unit(m) for m in _UNIT_IN_TEXT.findall(own_text)}
+    units.discard("")
+    if len(units) != 1:
+        return ""
+    unit = units.pop()
+    named = {normalise_unit(m) for m in _UNIT_IN_TEXT.findall(subject)} - {""}
+    if named and named != {unit}:
+        return ""
+    return unit
+
+
 def mentions_trigger_event(body: str) -> bool:
     """
     True when the body describes a move-in event worth acting on.
 
     Falls back to the structural field block, because phrasing drifts but the
     block -- Name / Email / Apartment Number / Lease Start Date -- has been
-    stable across every observed sample.
+    stable across every observed sample. Booking confirmations and notes to
+    the resident are not events (not_a_lease_notice), and "transfer" counts
+    only as a resident moving, not utilities or "non-transferable".
     """
-    text = body.lower()
+    if not_a_lease_notice(body):
+        return False
+    text = _TRANSFER_NOT_EVENT.sub(" ", body).lower()
 
     if any(phrase in text for phrase in config.TRIGGER_PHRASES):
         return True
 
-    return all(marker in text for marker in config.TRIGGER_FIELD_MARKERS)
+    return has_field_block(body)
 
 
 def qualifies(sender: str, body: str, sender_name: str = "") -> bool:
@@ -562,6 +640,16 @@ def build_trigger(message: dict) -> Trigger | None:
         return None
 
     residents, problems = parse_residents(body)
+    # No field block to read a unit from: the email's own words may still
+    # name one ("transferring into 324"). Found live: such a note, answered
+    # "added to platforms" in its thread, showed as unreadable.
+    text_unit = ""
+    if not residents:
+        import rules
+
+        text_unit = unit_from_text(rules.reply_text(body), message.get("subject", ""))
+        if text_unit:
+            problems = problems + [f"no resident details in this email; unit {text_unit} read from its text"]
 
     return Trigger(
         message_id=message.get("id", ""),
@@ -571,6 +659,7 @@ def build_trigger(message: dict) -> Trigger | None:
         residents=residents,
         problems=problems,
         corporate=corporate_signals(message.get("subject", ""), body),
+        text_unit=text_unit,
     )
 
 

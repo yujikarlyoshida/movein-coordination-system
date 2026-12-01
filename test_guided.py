@@ -42,6 +42,8 @@ import settings  # noqa: E402
 settings.use_throwaway()
 
 PAGES = Path(__file__).resolve().parent / "testpages"
+# The mock RiseIO is one page: its search stands in for the live page change.
+guided.Guided._RISE_SEARCH_GO = "window.__mockSearch(D.q);"
 ROOMMATES = [
     {"first": "Resident", "last": "Oscar", "email": "r-oscar@test.invalid",
      "phone": "201-555-0195", "move_in": "11/01/2026"},
@@ -565,3 +567,135 @@ if __name__ == "__main__":
 
     print(f"\n{passed} passed, {failed} failed")
     raise SystemExit(1 if failed else 0)
+
+
+# -- already there: each system is searched first ------------------------------
+# Found in an eval on live units: residents already handled showed as open, and
+# runs added them a second time (two Xfinity cards and a RiseIO profile for one
+# unit). Each step now searches its system by the resident's email first.
+
+def test_xfinity_leaves_a_resident_who_is_already_there_and_adds_the_other():
+    if _skip():
+        return
+    guided.LEARN_DIR = Path(tempfile.mkdtemp())
+    views = {"xfinity": _view(PAGES / "xfinity_like.html")}
+    user = _User(views, "0611")
+    user.js("xfinity", "(() => { window.__mock.residents = [{ first: 'Resident', last: 'Oscar', "
+                       "email: 'r-oscar@test.invalid', unit: '611' }]; return '1'; })()")
+    (result,) = _guide(views, user).run(_job(), ["xfinity"])
+    assert result[1], result[2]
+    saved = user.js("xfinity", "JSON.stringify(window.__mock.saved)")
+    assert [s["email"] for s in saved] == ["r-papa@test.invalid"]
+    assert "Resident 1 is already in Xfinity (unit 611)" in result[2]
+    # Searched by email, one search per resident, and the search left cleared.
+    assert user.js("xfinity", "JSON.stringify(window.__mock.searches)") == ["r-oscar@test.invalid", "r-papa@test.invalid"]
+
+
+def test_xfinity_adds_nobody_when_everyone_is_already_there():
+    if _skip():
+        return
+    guided.LEARN_DIR = Path(tempfile.mkdtemp())
+    views = {"xfinity": _view(PAGES / "xfinity_like.html")}
+    user = _User(views, "0611")
+    user.js("xfinity", "(() => { window.__mock.residents = [%s]; return '1'; })()" % ",".join(
+        "{ first: 'Resident', last: '%s', email: '%s', unit: '611' }" % (r["last"], r["email"]) for r in ROOMMATES))
+    (result,) = _guide(views, user).run(_job(), ["xfinity"])
+    assert result[1], result[2]
+    assert user.js("xfinity", "JSON.stringify(window.__mock.saved)") == []
+    assert user.turns == [] and "Nothing was added to Xfinity" in result[2]
+
+
+def test_a_name_match_alone_is_not_the_same_resident():
+    # The search is fuzzy (live: "722" also returned 728 and 1201). Only the
+    # same email counts; someone else at the unit is a previous resident.
+    if _skip():
+        return
+    guided.LEARN_DIR = Path(tempfile.mkdtemp())
+    views = {"xfinity": _view(PAGES / "xfinity_like.html")}
+    user = _User(views, "0611")
+    user.js("xfinity", "(() => { window.__mock.residents = [{ first: 'Resident', last: 'Oscar', "
+                       "email: 'r-oscar.old@test.invalid', unit: '611' }]; return '1'; })()")
+    (result,) = _guide(views, user).run(_job(), ["xfinity"])
+    assert result[1], result[2]
+    assert len(user.js("xfinity", "JSON.stringify(window.__mock.saved)")) == 2
+
+
+def test_riseio_leaves_a_resident_who_is_already_there():
+    if _skip():
+        return
+    guided.LEARN_DIR = Path(tempfile.mkdtemp())
+    views = {"riseio": _view(PAGES / "riseio_like.html")}
+    user = _User(views, "0611")
+    user.js("riseio", "(() => { window.__mock.residents = [{ unit: '0611', first: 'Resident', last: 'Oscar', "
+                      "email: 'r-oscar@test.invalid' }]; return '1'; })()")
+    (result,) = _guide(views, user).run(_job(), ["riseio"])
+    assert result[1], result[2]
+    created = user.js("riseio", "JSON.stringify(window.__mock.created)")
+    assert [c["email"] for c in created] == ["r-papa@test.invalid"]
+    assert "Resident 1 is already in RiseIO (unit 611)" in result[2]
+    assert user.js("riseio", "JSON.stringify(window.__mock.searches)") == ["r-oscar@test.invalid", "r-papa@test.invalid"]
+
+
+def test_a_search_that_cannot_be_confirmed_stops_the_step():
+    # "Not found" is only believed when the system's own results say so.
+    if _skip():
+        return
+    guided.LEARN_DIR = Path(tempfile.mkdtemp())
+    views = {"riseio": _view(PAGES / "riseio_like.html")}
+    user = _User(views, "0611")
+    saved = guided.Guided._RISE_SEARCH_GO
+    guided.Guided._RISE_SEARCH_GO = "void 0;"   # the search never happens
+    try:
+        (result,) = _guide(views, user, wait=3).run(_job(), ["riseio"])
+    finally:
+        guided.Guided._RISE_SEARCH_GO = saved
+    assert not result[1] and "could not confirm whether the resident is already in RiseIO" in result[2]
+    assert user.js("riseio", "JSON.stringify(window.__mock.created)") == []
+
+
+def test_a_welcome_already_sent_from_any_folder_is_not_written_again():
+    if _skip():
+        return
+    views = {"outlook": _view(PAGES / "outlook_like.html")}
+    user = _User(views, "0611")
+    user.js("outlook", "(() => { window.__mock.mail = [{ id: 'C-1', folder: 'Sent Items', "
+                       "label: 'r-oscar@test.invalid The Property | Welcome Home #0611 Hello', "
+                       "subject: 'The Property | Welcome Home #0611', preview: 'Hello' }]; return '1'; })()")
+    (result,) = _guide(views, user).run(_welcome_job(), ["welcome"])
+    assert result[1] and "already in Outlook" in result[2], result[2]
+    assert user.js("outlook", "JSON.stringify(window.__mock.sent)") == []
+    assert user.turns == []
+    # Searched across all folders, then left search.
+    assert user.js("outlook", "document.getElementById('topSearchInput').value") == ""
+
+
+def test_a_welcome_for_another_unit_does_not_count():
+    if _skip():
+        return
+    views = {"outlook": _view(PAGES / "outlook_like.html")}
+    user = _User(views, "0611")
+    user.js("outlook", "(() => { window.__mock.mail = [{ id: 'C-1', folder: 'Sent Items', "
+                       "label: 'r-oscar@test.invalid The Property | Welcome Home #1408 Suite 0611', "
+                       "subject: 'The Property | Welcome Home #1408', "
+                       # Found live: the template's own text can carry the unit's number.
+                       "preview: 'Hello, our office is in Suite 0611' }]; return '1'; })()")
+    (result,) = _guide(views, user).run(_welcome_job(), ["welcome"])
+    assert result[1], result[2]
+    assert len(user.js("outlook", "JSON.stringify(window.__mock.sent)")) == 1
+
+
+def test_outlooks_sending_notice_is_not_a_refusal():
+    # Found live: a welcome that went out was logged "refused", because
+    # Outlook's "Sending..." notice (with Undo) is an alert too.
+    if _skip():
+        return
+    guided.ACTION_LOG = Path(tempfile.mkdtemp()) / "actions.log"
+    views = {"outlook": _view(PAGES / "outlook_like.html")}
+    user = _Watcher(views, "0611")
+    user.js("outlook", "(() => { window.__mock.sendingNotice = true; return '1'; })()")
+    job = _welcome_job()
+    job.auto_final = ["welcome"]
+    (result,) = _auto_guide(views, user).run(job, ["welcome"])
+    assert result[1], result[2]
+    assert len(user.js("outlook", "JSON.stringify(window.__mock.sent)")) == 1
+    assert [ln.split("\t")[3] for ln in _log_lines()] == ["pressed Send", "sent"]

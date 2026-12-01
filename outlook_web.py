@@ -128,9 +128,10 @@ def pause(seconds: float) -> None:
         loop.runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.05))
 
 
-def run_js(webview, source: str, timeout: float = 15.0):
+def run_js(webview, source: str, timeout: float = 15.0, frame=None):
     """
-    Evaluate `source` in the page and return its result, JSON-decoded when the
+    Evaluate `source` in the page (or in `frame`, a WKFrameInfo for a frame
+    from another site, see browser.frame) and return its result, JSON-decoded when the
     script returns a JSON string (every script here does).
 
     WebKit must be driven from the main thread. From a background thread (the
@@ -145,7 +146,13 @@ def run_js(webview, source: str, timeout: float = 15.0):
         done_event.set()
 
     def call():
-        webview.evaluateJavaScript_completionHandler_(source, done)
+        if frame is None:
+            webview.evaluateJavaScript_completionHandler_(source, done)
+        else:
+            from WebKit import WKContentWorld
+
+            webview.evaluateJavaScript_inFrame_inContentWorld_completionHandler_(
+                source, frame, WKContentWorld.pageWorld(), done)
 
     if _on_main_thread():
         call()
@@ -271,6 +278,92 @@ _SCROLL_DOWN_JS = """(() => {%s
 })()""" % _SCROLLER
 
 
+# Search, across every folder. Mapped live (structure only): the search box is
+# #topSearchInput (a combobox; typed with insertText, run with Enter); its scope
+# starts at "Current folder" on every search, so each search opens the "Search
+# filters, <scope>, ..." panel, sets its "Search Scope Selector." to "All
+# folders" and presses the panel's Search. Results are the same
+# [role=option][data-convid] rows as a folder. "Exit search" goes back.
+_SEARCH_TYPE_JS = """(() => {
+  const n = document.getElementById('topSearchInput');
+  if (!n) return JSON.stringify({ ok: false, detail: 'no search box' });
+  n.focus(); if (n.select) n.select();
+  document.execCommand('selectAll', false); document.execCommand('insertText', false, %s);
+  for (const t of ['keydown', 'keyup'])
+    n.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+  return JSON.stringify({ ok: n.value === %s });
+})()"""
+
+_FILTER_LABEL = """
+  const shown = e => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+  const filters = [...document.querySelectorAll('button,[role=button]')].filter(shown)
+    .find(e => /^search filters/i.test(e.getAttribute('aria-label') || ''));
+"""
+
+# Each result row in its parts, as mapped live (structure only): lines of
+# sender (an element titled with the address), then subject followed by the
+# time (titled with the exact stamp, "Sat 11/28/2026 5:00 PM", the reading
+# pane's format), then the preview. The subject is the element just before the
+# time, read whole: search splits it where the term is highlighted. A row
+# without that shape is left out. Search results are read from rows, never by
+# opening them: found live, a thread opened from search could leave the reading
+# pane showing another thread's messages under its subject. And the unit must
+# be in the subject: found live, welcomes for other units mention the searched unit's number in
+# their text.
+_ROW_PARTS = """
+  const STAMP = /\\b\\d{1,2}\\/\\d{1,2}\\/\\d{4},? \\d{1,2}:\\d{2}\\s?[AP]M\\b/;
+  const clean = t => (t || '').replace(/[\\ue000-\\uf8ff]/g, '').replace(/\\s+/g, ' ').trim();
+  const parts = o => {
+    const time = [...o.querySelectorAll('[title]')].find(e => STAMP.test(e.getAttribute('title') || ''));
+    if (!time || !time.previousElementSibling) return null;
+    const line = time.parentElement, lines = line && line.parentElement ? [...line.parentElement.children] : [];
+    const i = lines.indexOf(line), from = i > 0 ? lines[i - 1] : null;
+    const titled = from ? [...from.querySelectorAll('[title]'), from].find(e => /@/.test(e.getAttribute('title') || '')) : null;
+    return { when: time.getAttribute('title').trim(), subject: clean(time.previousElementSibling.textContent),
+             sender_name: from ? clean(from.textContent) : '', sender: titled ? titled.getAttribute('title').trim() : '',
+             preview: i >= 0 ? lines.slice(i + 1).map(e => clean(e.textContent)).join(' ') : '' };
+  };
+"""
+
+_SEARCH_STATE_JS = """(() => {%s
+  const unit = %%s;
+  const rows = [...document.querySelectorAll('[role="option"][data-convid]')].filter(shown);
+  // A welcome for the unit: both in the subject (see _ROW_PARTS).%s
+  const welcome = rows.filter(o => { const p = parts(o), l = p ? p.subject : '';
+    return /welcome/i.test(l) && !!unit && new RegExp('(^|\\\\D)0*' + unit + '(\\\\D|$)').test(l); });
+  return JSON.stringify({ filters: !!filters, all: !!filters && /,\\s*all folders\\s*,/i.test(filters.getAttribute('aria-label')),
+                          rows: rows.map(o => o.getAttribute('data-convid')), welcome: welcome.length });
+})()""" % (_FILTER_LABEL, _ROW_PARTS)
+
+_SCOPE_ALL_JS = """(() => {%s
+  const sel = [...document.querySelectorAll('select')].filter(shown)
+    .find(e => /scope selector/i.test(e.getAttribute('aria-label') || ''));
+  if (!sel) { if (filters) filters.click(); return JSON.stringify({ opened: !!filters, set: false }); }
+  const i = [...sel.options].findIndex(o => /^all folders$/i.test(o.text.trim()));
+  if (i < 0) return JSON.stringify({ opened: true, set: false, detail: 'no All folders scope' });
+  sel.selectedIndex = i; sel.value = sel.options[i].value;
+  sel.dispatchEvent(new Event('input', { bubbles: true })); sel.dispatchEvent(new Event('change', { bubbles: true }));
+  const go = [...document.querySelectorAll('button')].filter(shown)
+    .filter(b => (b.getAttribute('aria-label') || b.innerText || '').trim() === 'Search');
+  const pick = go.find(b => b.closest('[role=dialog],[role=region],form')) || go[0];
+  if (pick) pick.click();
+  return JSON.stringify({ opened: true, set: true, pressed: !!pick });
+})()""" % _FILTER_LABEL
+
+_SEARCH_ROWS_JS = """(() => {
+  const shown = e => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));%s
+  return JSON.stringify([...document.querySelectorAll('[role="option"][data-convid]')].filter(shown)
+    .map(o => Object.assign({ conv: o.getAttribute('data-convid'), when: '' }, parts(o) || {})));
+})()""" % _ROW_PARTS
+
+_EXIT_SEARCH_JS = """(() => {
+  const b = [...document.querySelectorAll('button')]
+    .find(e => /^(exit|close) search$/i.test((e.getAttribute('aria-label') || e.innerText || '').trim()));
+  if (b) b.click();
+  return JSON.stringify({ exited: !!b });
+})()"""
+
+
 def show_thread(webview, folder: str, conv_id: str, max_scrolls: int = 60) -> bool:
     """
     From a worker thread: open one conversation in the folder, for you to read
@@ -359,6 +452,7 @@ class OutlookWebReader:
         self.skipped = 0
         self.threads_seen = 0
         self.stopped_by = ""
+        self.last_search_opened = 0
 
     def _js(self, source: str):
         return run_js(self.webview, source)
@@ -415,6 +509,95 @@ class OutlookWebReader:
                 self.progress(stage, done, about)
             except Exception:  # noqa: BLE001 -- a progress bar never stops a pass
                 pass
+
+    def _run_search(self, query: str, unit: str = "") -> dict:
+        """Search every folder; return the settled state: rows (conversation
+        ids) and how many rows look like a welcome for `unit`. The caller leaves
+        search (_leave_search). Raises NotReady if the search cannot be
+        confirmed across all folders."""
+        self._yield_to_you()
+        if self.state() != "ready":
+            raise NotReady("Outlook is not ready to search")
+        typed = json.dumps(query)
+        state_js = _SEARCH_STATE_JS % json.dumps(unit.lstrip("0"))
+        if not self._js(_SEARCH_TYPE_JS % (typed, typed)).get("ok"):
+            raise NotReady("the search box did not take the search")
+        self._until(lambda: self._js(state_js)["filters"], "the search to run")
+        # The scope starts at Current folder every time: open the filters
+        # panel, choose All folders, search again.
+        for _ in range(3):
+            self._yield_to_you()
+            if self._js(_SCOPE_ALL_JS).get("set"):
+                break
+            pause(0.8)
+        self._until(lambda: self._js(state_js)["all"], "the search across all folders")
+        # Results settle when two reads a second apart agree.
+        pause(1.0)
+        state, prev, end = None, None, time.monotonic() + self.wait
+        while time.monotonic() < end:
+            state = self._js(state_js)
+            if prev is not None and state["rows"] == prev["rows"]:
+                break
+            prev = state
+            pause(1.0)
+        return state or {"rows": [], "welcome": 0}
+
+    def _leave_search(self) -> None:
+        if not self.hands_off():
+            try:
+                self._js(_EXIT_SEARCH_JS)
+            except Exception:  # noqa: BLE001 -- leaving search is best effort
+                pass
+
+    def search(self, query: str, max_opens: int = 6) -> list[dict]:
+        """
+        Search every folder for `query` and return a record per result row,
+        read from the row itself (sender, subject, the preview as body, the
+        row's exact time as received). Nothing is opened (see _SEARCH_ROWS_JS).
+        Left out: conversations already read from the folder (the lease's own
+        thread is judged there, with its senders), rows with no exact time, and
+        anything that reads like a lease email itself, so a copy of the lease
+        in another folder can never stand as evidence. At most `max_opens` rows,
+        newest first. Always leaves search. Raises InUse if you start using
+        Outlook, NotReady if the search cannot be confirmed across all folders.
+        """
+        import config
+
+        lease_words = [w.lower() for w in (list(getattr(config, "TRIGGER_PHRASES", []))
+                                           + list(getattr(config, "TRIGGER_FIELD_MARKERS", [])))]
+        try:
+            self._run_search(query)
+            rows = self._js(_SEARCH_ROWS_JS)
+        finally:
+            self._leave_search()
+        out: list[dict] = []
+        seen: set[str] = set()
+        for row in rows:
+            conv, when = row.get("conv", ""), row.get("when", "")
+            subject, preview = row.get("subject", ""), row.get("preview", "")
+            if not conv or conv in seen or conv in self._threads or not when or not subject:
+                continue
+            seen.add(conv)
+            if any(w and w in f"{subject} {preview}".lower() for w in lease_words):
+                continue
+            sender = row.get("sender", "")
+            out.append({"conv_id": conv, "index": 0, "subject": subject,
+                        "sender": sender if "@" in sender else "", "sender_name": row.get("sender_name", ""),
+                        "received_text": when, "body": preview})
+            if len(out) >= max_opens:
+                break
+        self.last_search_opened = len(out)
+        return out
+
+    def welcome_sent(self, address: str, unit: str) -> bool:
+        """Is there, in any folder, an email to or from `address` whose list
+        entry reads as a welcome for `unit`? Decided in the page from each
+        row's subject and preview; nothing is opened. Raises NotReady if the
+        search cannot be confirmed."""
+        try:
+            return bool(self._run_search(address, unit).get("welcome"))
+        finally:
+            self._leave_search()
 
     def read_pass(self) -> list[dict]:
         """One pass. Returns raw extractor records for every thread in the window.
@@ -641,9 +824,11 @@ class _Probe:
     does not copy anyone's mail into a log.
     """
 
-    def __init__(self, webview, directory: str):
+    def __init__(self, webview, directory: str, frame_of=None):
         self.webview = webview
         self.dir = directory
+        # For a frame from another site (Copilot): frame_of() -> (frame or None, hosts seen).
+        self.frame_of = frame_of
         os.makedirs(directory, exist_ok=True)
 
     def tick(self) -> None:
@@ -659,7 +844,17 @@ class _Probe:
             with open(os.path.join(self.dir, "out.json"), "w", encoding="utf-8") as fh:
                 json.dump(out, fh, default=str)
 
-        self.webview.evaluateJavaScript_completionHandler_(source, done)
+        if self.frame_of is None:
+            self.webview.evaluateJavaScript_completionHandler_(source, done)
+            return
+        frame, hosts = self.frame_of()
+        if frame is None:
+            done(None, f"no such frame yet; frames seen: {hosts}")
+            return
+        from WebKit import WKContentWorld
+
+        self.webview.evaluateJavaScript_inFrame_inContentWorld_completionHandler_(
+            source, frame, WKContentWorld.pageWorld(), done)
 
 
 def main() -> int:
