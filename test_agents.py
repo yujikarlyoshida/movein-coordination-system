@@ -603,3 +603,74 @@ def test_a_property_saved_as_welcome_home_name_moves_to_its_own_name():
     assert "enter the property code Sample Place." in parking.answer and "Welcome Home" not in parking.answer
     assert db.get_property(new_id)["name"] == clean and db.enabled(new_id, "faq")
     assert faq.list_faqs(old_id) == [] and db.get_property(old_id) is None
+
+
+# -- the browser adapters, on scripted pages ------------------------------------------------
+
+class _Engine:
+    """Stands in for the page engine: answers each read from a script."""
+
+    def __init__(self, pages=None, residents=None):
+        self.pages, self.residents, self.at, self.calls = pages or {}, residents or {}, None, []
+        self.wait = 2
+
+    def _do(self, site, body, data=None):
+        self.calls.append(("do", data))
+        self.at = data
+
+    def _js(self, site, body, data=None):
+        if "delivery in $data" in body:
+            return {"ok": True, "ready": True, **self.pages[data["page"]]}
+        return {"ok": True, "ready": True, **self.residents[data["id"]]}
+
+
+def test_the_riseio_adapter_reads_pages_until_one_is_wholly_older_and_maps_records():
+    from agents.browser_adapters import RiseIOBrowser
+
+    day = 86400000
+    end = datetime(2026, 11, 30, 23, 59, 59, tzinfo=TZ)
+    start = datetime(2026, 11, 10, tzinfo=TZ)
+    ms = lambda dt: int(dt.timestamp() * 1000)   # noqa: E731
+    rec = lambda i, dt, t="Oversized Package": {"id": str(i), "type": t, "ts": ms(dt), "residentId": f"R{i}", "unit": f"0{i}01"}  # noqa: E731
+    pages = {
+        1: {"items": [rec(1, end - timedelta(hours=1)), rec(2, end - timedelta(days=3), "Box")], "total": 8, "count": 2},
+        2: {"items": [rec(3, start + timedelta(hours=1)), rec(4, start - timedelta(hours=1))], "total": 8, "count": 2},
+        3: {"items": [rec(5, start - timedelta(days=1)), rec(6, start - timedelta(days=2))], "total": 8, "count": 2},
+        4: {"items": [rec(7, start - timedelta(days=9))], "total": 8, "count": 2},
+    }
+    a = RiseIOBrowser.__new__(RiseIOBrowser)
+    a.g, a.wait, a._units = _Engine(pages, {"R1": {"name": "Resident Alpha", "email": "r-alpha@example.invalid"}}), 2, {}
+    got, page = [], None
+    while True:
+        p = a.list_deliveries("x", "Oversized Package", start, end, page)
+        got += p.items
+        if not p.next_page:
+            break
+        page = p.next_page
+    assert [d.id for d in got] == ["1", "2", "3"]          # in range only; the type is judged by the concierge
+    assert [c[1]["page"] for c in a.g.calls] == [1, 2, 3]   # page 3 is wholly older: read, then stop
+    r = a.get_resident("x", "R1")
+    assert (r.name, r.unit, r.email) == ("Resident Alpha", "0101", "r-alpha@example.invalid")
+
+
+def test_a_bounced_address_counts_as_no_email():
+    from agents.browser_adapters import RiseIOBrowser
+
+    assert "emailIsBlacklisted ? '' :" in RiseIOBrowser._READ_RESIDENT
+
+
+def test_the_bot_knows_its_own_messages_and_internal_notes_from_staff_replies():
+    import agents_app
+
+    pid = _property()
+    faq.seed(pid, "Sample Property", "test")
+
+    class S:
+        property_id = pid
+
+    answer = faq.list_faqs(pid)[0].answer
+    assert agents_app._author(S, {"senderIsTeam": False, "content": "hi"}) == "resident"
+    assert agents_app._author(S, {"senderIsTeam": True, "content": answer}) == "bot"
+    assert agents_app._author(S, {"senderIsTeam": True, "content": faq.holding_reply(pid)}) == "bot"
+    assert agents_app._author(S, {"senderIsTeam": True, "teamOnly": True, "content": "Housewarm: needs staff"}) == "bot"
+    assert agents_app._author(S, {"senderIsTeam": True, "content": "Hi, this is the front desk."}) == "staff"

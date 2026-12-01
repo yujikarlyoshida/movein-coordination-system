@@ -40,7 +40,7 @@ BOARD_ACTIONS = {"run", "add_sender", "remove_sender", "ack_missing", "mark_done
                  "setup_close", "guide_hide", "guide_show", "setup_logo", "setup_logo_remove",
                  # The Agents mode (agents/ui.py).
                  "agents_open", "agents_close", "agents_page", "agent_ready", "agent_switch", "agent_property_save",
-                 "agent_template_import", "concierge_prepare", "concierge_remove", "concierge_restore",
+                 "agent_template_import", "agent_template_capture", "concierge_prepare", "concierge_remove", "concierge_restore",
                  "concierge_send", "faq_save", "faq_toggle", "faq_preview", "faq_holding_save", "chat_close"}
 
 # Longest value each action may carry; anything longer is dropped, not cut.

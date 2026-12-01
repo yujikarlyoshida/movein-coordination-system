@@ -379,6 +379,59 @@ def _build() -> None:
         _watch_outlook_use)
 
 
+# RiseIO's Chats page, kept open out of sight for the FAQ Chatbot. It shares the
+# tabs' sign-in (the default data store), so it is the same access as the
+# RiseIO tab; RiseIO pushes new messages into it, and a script there tells the
+# app about each one (hwChat). Never shown; the RiseIO tab stays free for the
+# move-in steps and the Package Concierge.
+_chat_view = None
+_chat_listener = None
+_chat_handler_obj = None
+
+
+def _chat_handler():
+    global _chat_handler_obj
+    if _chat_handler_obj is not None:
+        return _chat_handler_obj
+    import objc
+    from Foundation import NSObject
+
+    class ChatMessages(NSObject, protocols=[objc.protocolNamed("WKScriptMessageHandler")]):
+        def userContentController_didReceiveScriptMessage_(self, _controller, message):
+            if _chat_listener is None:
+                return
+            try:
+                body = dict(message.body())
+            except Exception:  # noqa: BLE001 -- anything else is not ours
+                return
+            _chat_listener({k: (str(v) if not isinstance(v, bool) and v is not None else v) for k, v in body.items()})
+
+    _chat_handler_obj = ChatMessages.alloc().init()
+    return _chat_handler_obj
+
+
+def chat_view(listener=None):
+    """Main thread. The hidden RiseIO Chats page (built and loaded on first use).
+    `listener(event_dict)` receives each new message the page reports."""
+    global _chat_view, _chat_listener
+    from Foundation import NSURL, NSURLRequest, NSMakeRect
+    from WebKit import WKWebsiteDataStore, WKWebView, WKWebViewConfiguration
+
+    import outlook_web
+
+    if listener is not None:
+        _chat_listener = listener
+    if _chat_view is None:
+        conf = WKWebViewConfiguration.alloc().init()
+        conf.setWebsiteDataStore_(WKWebsiteDataStore.defaultDataStore())
+        conf.setApplicationNameForUserAgent_(outlook_web.APP_UA_SUFFIX)
+        conf.userContentController().addScriptMessageHandler_name_(_chat_handler(), "hwChat")
+        _chat_view = WKWebView.alloc().initWithFrame_configuration_(NSMakeRect(0, 0, 1200, 800), conf)
+        base = SITES["riseio"][1].split("/page/")[0]
+        _chat_view.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(base + "/app/messages")))
+    return _chat_view
+
+
 def view(name: str):
     """The WKWebView for one site, building the (hidden) window if needed."""
     if _window is None:

@@ -155,8 +155,8 @@ def _notices(ctx) -> str:
 def _mock_note(ctx) -> str:
     if not ctx.get("mock"):
         return ""
-    return ('<p class="mock">Practice data: RiseIO and Outlook are not connected yet, so these pages run on '
-            "fake residents and nothing is emailed or posted.</p>")
+    return ('<p class="mock">Practice mode: these pages run on fake residents, and nothing is emailed or '
+            "posted.</p>")
 
 
 def _preview_html(html: str, images: dict) -> str:
@@ -191,14 +191,14 @@ using your saved "Oversized Packages" template. Runs only when you start it, and
 {_btn("Save", "agent_property_save", form="propform", kind="")}
 </div>
 <div class="panel"><h2>The "Oversized Packages" template</h2>
-<p class="help">Outlook's saved templates can't be read by an authorized integration, so a copy lives here. In Outlook,
-insert the template into a new message, send it to yourself, download that message as a .eml file and import it.
-Import again whenever the saved template changes.</p>
+<p class="help">Captured from Outlook, the way the welcome template is: open the Email tab, start a new message and
+insert your "Oversized Packages" template (Mail template), then press Capture. Images are copied in with it. Capture
+again whenever the saved template changes. A saved .eml copy can be imported instead.</p>
 <p>{tmpl_state}</p>
 {"".join(f'<div class="problems">{_esc(_cap(x))}.</div>' for x in tproblems)}
 {"" if t is None else ('<p>"At Your Service" link below the message: found.</p>' if link else
   '<div class="problems">No "At Your Service" link was found in the template. Check this before real use.</div>')}
-<div class="row">{_btn("Import template (.eml)...", "agent_template_import", kind="")}</div>
+<div class="row">{_btn("Capture from Outlook", "agent_template_capture", busy="Capturing...")}{_btn("Import a .eml file...", "agent_template_import", kind="")}</div>
 </div>
 <div class="panel"><h2>Prepare a notice</h2>
 <p class="help">Reads every "Oversized Package" entry logged in the past 21 days, today included. If any part of the list
@@ -258,7 +258,7 @@ def faqs(ctx) -> str:
 meaning. Anything else gets the holding reply and goes to staff. It runs only when a chat message arrives.</p>
 {_mock_note(ctx)}{_notices(ctx)}
 <div class="panel">{_switch("faq", ctx["faq_on"], "The FAQ Chatbot")}
-{"" if ctx.get("chat_connected") else '<p class="help" style="margin-top:12px">Not connected to resident chat: RiseIO offers no message event or webhook this app can use yet, so no message reaches the bot. Previews below work.</p>'}</div>
+<p class="help" style="margin-top:12px">{"Listens to RiseIO Chats through your sign-in in the app's browser: RiseIO pushes each new message, and the bot answers it from your account as Message to Resident. Flags for staff go in as an Internal Note. Needs ANTHROPIC_API_KEY." if ctx.get("chat_connected") else "Practice mode: not connected to RiseIO chat. Previews below work."}</p></div>
 <div class="panel"><h2>FAQs</h2>
 <p class="help">The approved answers, sent word for word. Edit, disable or add more here; no code change needed.</p>
 {items or '<p class="help">None yet.</p>'}</div>

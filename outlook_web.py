@@ -128,6 +128,47 @@ def pause(seconds: float) -> None:
         loop.runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.05))
 
 
+def run_async_js(webview, body: str, timeout: float = 30.0):
+    """
+    Run `body` as an async function in the page and return its result (JSON-
+    decoded when it is a JSON string): it may await. From any thread, like run_js.
+    """
+    from WebKit import WKContentWorld
+
+    box: dict = {}
+    done_event = threading.Event()
+
+    def done(result, error):
+        box["result"], box["error"] = result, error
+        done_event.set()
+
+    def call():
+        webview.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler_(
+            body, {}, None, WKContentWorld.pageWorld(), done)
+
+    if _on_main_thread():
+        call()
+        end = time.monotonic() + timeout
+        while not done_event.is_set() and time.monotonic() < end:
+            pause(0.05)
+    else:
+        from PyObjCTools import AppHelper
+
+        AppHelper.callAfter(call)
+        done_event.wait(timeout)
+    if not done_event.is_set():
+        raise TimeoutError("the page did not answer")
+    if box["error"] is not None:
+        raise RuntimeError(f"page script failed: {box['error']}")
+    result = box["result"]
+    if isinstance(result, str):
+        try:
+            return json.loads(result)
+        except ValueError:
+            return result
+    return result
+
+
 def run_js(webview, source: str, timeout: float = 15.0, frame=None):
     """
     Evaluate `source` in the page (or in `frame`, a WKFrameInfo for a frame
