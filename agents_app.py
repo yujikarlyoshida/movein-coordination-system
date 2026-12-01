@@ -35,9 +35,16 @@ class Services:
         from agents import concierge, db, faq
         from agents.mocks import FakeChat, FakeMail, FakeRiseIO, demo_data
 
+        import staging
+
         data = settings.load()
-        self.property_name = data["property"]["name"] or "Property"
+        raw = data["property"]["name"] or "Property"
+        # The property itself, without a "Welcome Home" of its own: residents
+        # are told its name (the Parkade property code, for one).
+        self.property_name = staging.property_for_subject(raw)
         self.property_id = _slug(self.property_name)
+        if _slug(raw) != self.property_id and db.rename_property(_slug(raw), self.property_id, self.property_name):
+            fix_property_name(self.property_id, raw, self.property_name)
         self.staff_name = data["you"]["name"]
         self.staff_email = data["you"]["email"]
         kind = os.environ.get("HOUSEWARM_AGENTS_ADAPTERS", "mock")
@@ -66,6 +73,18 @@ class Services:
             return saved
         team = settings.load()["property"]["signature"]
         return "\n".join(x for x in (self.staff_name, team) if x)
+
+
+def fix_property_name(property_id: str, wrong: str, right: str) -> None:
+    """Starting FAQs filled in with the wrong name: put the right one in."""
+    from agents import db
+
+    with db.connect() as c:
+        for row in c.execute("SELECT id, answer, examples FROM faq WHERE property = ?", (property_id,)).fetchall():
+            if wrong in row["answer"] or wrong in row["examples"]:
+                c.execute("UPDATE faq SET answer = ?, examples = ? WHERE id = ?",
+                          (row["answer"].replace(wrong, right), row["examples"].replace(wrong, right), row["id"]))
+    db.audit(property_id, "faq", "property name corrected in FAQs", "setup", "ok")
 
 
 def services(delegate) -> Services:

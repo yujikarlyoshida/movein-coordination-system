@@ -78,7 +78,12 @@ CSS = """
 .ag .notice { margin: 0 0 18px }
 .ag .faq { border-top: 1px solid var(--line); padding: 16px 0 }
 .ag .faq:first-of-type { border-top: 0 }
-.ag details summary { cursor: pointer; font-weight: 600 }
+.ag details { margin-top: 12px }
+.ag details summary { cursor: pointer; font-weight: 600; color: #67e8f9 }
+.ag details[open] summary { margin-bottom: 12px }
+.ag .faq h3 { font-size: 17px; margin: 0 }
+.ag .faq.off h3, .ag .faq.off .answer { opacity: .5 }
+.ag .asks { color: var(--ink-2); font-size: 13.5px; margin: 6px 0 10px }
 .ag .answer { white-space: pre-wrap; background: var(--fill); border-radius: 12px; padding: 12px 14px; font-size: 14px }
 .ag .mock { font-size: 13px; color: #fdba74; margin: 0 0 18px }
 """
@@ -226,15 +231,22 @@ def faqs(ctx) -> str:
     for f in ctx["faqs"]:
         fid = f"f{f.id}"
         items += f"""
-<div class="faq" id="{fid}">
-<details><summary>{_esc(f.title)}{"" if f.enabled else " (disabled)"}</summary>
+<div class="faq{"" if f.enabled else " off"}" id="{fid}">
+<div class="row" style="justify-content:space-between"><h3>{_esc(f.title)}</h3>
+<span class="state {"on" if f.enabled else ""}">{"In use" if f.enabled else "Disabled"}</span></div>
+{f'<p class="asks">Asked like: {_esc("; ".join(f.examples))}</p>' if f.examples else ""}
+{f'<p class="asks">Not covered: {_esc(f.scope_note)}</p>' if f.scope_note else ""}
+<div class="answer">{_esc(f.answer)}</div>
+{'<p class="asks">The next message after this answer goes to staff.</p>' if f.flag_follow_up else ""}
+<div class="row" style="margin-top:10px">{_btn("Enable" if not f.enabled else "Disable", "faq_toggle", f"{f.id}:{'on' if not f.enabled else 'off'}", kind="")}</div>
+<details><summary>Edit</summary>
 <input type="hidden" name="id" value="{f.id}">
 <div class="field"><label>Title</label><input name="title" value="{_esc(f.title)}"></div>
 <div class="field"><label>Approved answer, sent word for word</label><textarea name="answer">{_esc(f.answer)}</textarea></div>
 <div class="field"><label>Example questions, one per line</label><textarea name="examples">{_esc(chr(10).join(f.examples))}</textarea></div>
 <div class="field"><label>Not covered (optional): what this answer does not answer</label><input name="scope_note" value="{_esc(f.scope_note)}"></div>
 <div class="field"><label><input type="checkbox" name="flag_follow_up" {"checked" if f.flag_follow_up else ""}> Send the resident's next message to staff (when the answer asks for details)</label></div>
-<div class="row">{_btn("Save", "faq_save", form=fid, kind="")}{_btn("Enable" if not f.enabled else "Disable", "faq_toggle", f"{f.id}:{'on' if not f.enabled else 'off'}", kind="")}</div>
+<div class="row">{_btn("Save", "faq_save", form=fid, kind="")}</div>
 </details></div>"""
     pv = ctx.get("faq_preview")
     pv_html = ""
@@ -247,12 +259,14 @@ meaning. Anything else gets the holding reply and goes to staff. It runs only wh
 {_mock_note(ctx)}{_notices(ctx)}
 <div class="panel">{_switch("faq", ctx["faq_on"], "The FAQ Chatbot")}
 {"" if ctx.get("chat_connected") else '<p class="help" style="margin-top:12px">Not connected to resident chat: RiseIO offers no message event or webhook this app can use yet, so no message reaches the bot. Previews below work.</p>'}</div>
+<div class="panel"><h2>FAQs</h2>
+<p class="help">The approved answers, sent word for word. Edit, disable or add more here; no code change needed.</p>
+{items or '<p class="help">None yet.</p>'}</div>
 <div class="panel"><h2>Try a message</h2>
 <p class="help">What the bot would send. Uses the model when ANTHROPIC_API_KEY is set; nothing is posted.</p>
 <div id="tryform"><div class="field"><input name="text" placeholder="Is there guest parking?"></div></div>
 {_btn("Preview", "faq_preview", form="tryform", busy="Checking...", kind="")}
 {pv_html}</div>
-<div class="panel"><h2>FAQs</h2>{items or '<p class="help">None yet.</p>'}</div>
 <div class="panel" id="newfaq"><h2>Add an FAQ</h2>
 <div class="field"><label>Title</label><input name="title"></div>
 <div class="field"><label>Approved answer, sent word for word</label><textarea name="answer"></textarea></div>

@@ -260,3 +260,22 @@ def set_staff_signature(email: str, name: str, signature: str) -> None:
     with connect() as c:
         c.execute("INSERT INTO staff (email, name, signature) VALUES (?, ?, ?) ON CONFLICT (email) DO UPDATE SET "
                   "name = excluded.name, signature = excluded.signature", (email.lower(), name, signature))
+
+
+_PROPERTY_TABLES = ("agent_switch", "audit", "faq", "chat", "chat_event", "chat_reply", "mail_template",
+                    "mail_template_image", "concierge_run")
+
+
+def rename_property(old_id: str, new_id: str, name: str) -> bool:
+    """Move everything kept under one property id to another (a property first
+    saved under a name with "Welcome Home" in it). Only when the new id is
+    unused. True if anything moved."""
+    with connect() as c:
+        if c.execute("SELECT 1 FROM property WHERE id = ?", (new_id,)).fetchone():
+            return False
+        if not c.execute("SELECT 1 FROM property WHERE id = ?", (old_id,)).fetchone():
+            return False
+        c.execute("UPDATE property SET id = ?, name = ? WHERE id = ?", (new_id, name, old_id))
+        for table in _PROPERTY_TABLES:
+            c.execute(f"UPDATE {table} SET property = ? WHERE property = ?", (new_id, old_id))
+    return True

@@ -572,3 +572,34 @@ def test_the_agents_mode_actions_are_allowed_from_the_page():
     for action in ("agents_open", "agent_switch", "concierge_prepare", "concierge_send", "concierge_remove",
                    "faq_save", "faq_preview", "chat_close", "agent_template_import"):
         assert action in window.BOARD_ACTIONS
+
+
+def test_the_faqs_page_shows_every_answer_and_its_examples():
+    from agents import ui
+
+    pid = _property()
+    faq.seed(pid, "Sample Property", "test")
+    ctx = {"property": db.get_property(pid), "staff_email": STAFF, "signature": "", "mock": True,
+           "concierge_on": False, "faq_on": False, "template": None, "template_problems": [], "at_your_service": False,
+           "preview": None, "faqs": faq.list_faqs(pid), "holding": faq.holding_reply(pid), "chats": [], "log": []}
+    html = ui.render("faqs", ctx)
+    for f in faq.list_faqs(pid):
+        assert f'<h3>{f.title}</h3>' in html
+        assert ui._esc(f.answer) in html.split("<details>")[0] or ui._esc(f.answer) in html
+    assert html.index("<h2>FAQs</h2>") < html.index("<h2>Try a message</h2>")
+
+
+def test_a_property_saved_as_welcome_home_name_moves_to_its_own_name():
+    import agents_app
+
+    raw, clean = "Welcome Home | Sample Place", "Sample Place"
+    old_id, new_id = agents_app._slug(raw), agents_app._slug(clean)
+    db.ensure_property(old_id, raw)
+    faq.seed(old_id, raw, "test")
+    db.set_enabled(old_id, "faq", True, "test")
+    assert db.rename_property(old_id, new_id, clean)
+    agents_app.fix_property_name(new_id, raw, clean)
+    parking = next(f for f in faq.list_faqs(new_id) if f.title == "Guest parking")
+    assert "enter the property code Sample Place." in parking.answer and "Welcome Home" not in parking.answer
+    assert db.get_property(new_id)["name"] == clean and db.enabled(new_id, "faq")
+    assert faq.list_faqs(old_id) == [] and db.get_property(old_id) is None
