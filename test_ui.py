@@ -638,3 +638,55 @@ def test_the_reader_waits_while_you_read_an_email_it_opened():
         assert not hands()                                   # never for good
     finally:
         browser.outlook_in_use, browser.outlook_focused = saved
+
+
+def _handled(n):
+    from models import Verdict
+    from models import Evidence, Result
+
+    return [Result(unit=f"{1000 + i:04d}", verdict=Verdict.HANDLED, trigger_id=f"T{i}",
+                   trigger_received=f"2026-11-{i + 1:02d}T10:00:00+00:00",
+                   evidence=[Evidence("thread_reply", "s", "r")]) for i in range(n)]
+
+
+def test_the_board_shows_five_handled_units_newest_first_and_hides_the_rest():
+    from models import Verdict
+
+    page = _board(_handled(12) + [r for r in rules.evaluate(sample_data.MESSAGES) if r.verdict is not Verdict.HANDLED])
+    rows = re.findall(r'<tr (hidden )?data-verdict="handled"[^>]*>.*?class="unit"[^>]*>(?:<a[^>]*>)?(\d{4})', page, re.S)
+    assert [u for _, u in rows][:5] == ["1011", "1010", "1009", "1008", "1007"]
+    assert [bool(h) for h, _ in rows] == [False] * 5 + [True] * 7
+    # Everything that needs you is never hidden.
+    assert not re.search(r'<tr hidden data-verdict="(needs_outreach|unclear)"', page)
+    assert 'data-more="handled">Show 5 more' in page and "5 of 12 handled shown" in page
+
+
+def test_no_show_more_with_five_or_fewer_handled():
+    page = _board(_handled(5))
+    assert 'class="btn" data-more="handled"' not in page and "<tr hidden" not in page
+
+
+def test_show_more_adds_five_at_a_time_and_survives_an_update():
+    import tempfile
+    from pathlib import Path
+
+    import outlook_web
+    import test_guided
+
+    if test_guided._skip():
+        return
+    page = Path(tempfile.mkdtemp()) / "board.html"
+    page.write_text(_board(_handled(12)), encoding="utf-8")
+    view = test_guided._view(page)
+    count = "document.querySelectorAll('tbody tr[data-verdict=\"handled\"]:not([hidden])').length"
+    assert outlook_web.run_js(view, count) == 5
+    press = "(() => { document.querySelector('[data-more=\"handled\"]').click(); return 1; })()"
+    outlook_web.run_js(view, press)
+    assert outlook_web.run_js(view, count) == 10
+    assert outlook_web.run_js(view, "document.querySelector('[data-more=\"handled\"]').textContent") == "Show 2 more"
+    # An in-place update keeps what was opened.
+    outlook_web.run_js(view, "(() => { window.__afterLive(); return 1; })()")
+    assert outlook_web.run_js(view, count) == 10
+    outlook_web.run_js(view, press)
+    assert outlook_web.run_js(view, count) == 12
+    assert outlook_web.run_js(view, "document.querySelector('.more-row').hidden") is True

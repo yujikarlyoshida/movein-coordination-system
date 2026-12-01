@@ -161,6 +161,9 @@ tr[data-verdict="unclear"] { --row: var(--c-check) }
 tr[data-verdict="handled"] { --row: var(--c-handled) }
 tr[data-verdict="skipped_corporate"] { --row: var(--c-skipped) }
 tr[data-verdict="handled"] .unit a, tr[data-verdict="skipped_corporate"] .unit a { color: var(--ink-2) }
+.more-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px;
+  border-top: 1px solid var(--line); font-size: 13.5px; color: var(--ink-2) }
+.more-row[hidden] { display: none }
 /* The main call to action carries the brand gradient. */
 .p-prepare { background-image: var(--grad-loop); background-size: 200% auto; color: #fff;
   box-shadow: 0 4px 14px rgba(193, 63, 209, .28); animation: shimmer 9s linear infinite }
@@ -679,6 +682,36 @@ window.__progress = function (p) {
 };
 </script>"""
 
+# Handled units shown at first, and how many more each "Show more" adds.
+HANDLED_PAGE = 5
+
+HANDLED_JS = """<script>
+(function () {
+  var step = %d, shown = step;
+  function apply() {
+    var rows = [].slice.call(document.querySelectorAll('tbody tr[data-verdict="handled"]'));
+    rows.forEach(function (r, i) { r.hidden = i >= shown; });
+    var b = document.querySelector('[data-more="handled"]');
+    if (!b) return;
+    var left = rows.length - Math.min(shown, rows.length);
+    b.parentElement.hidden = left <= 0;
+    b.textContent = 'Show ' + Math.min(step, left) + ' more';
+    var c = document.querySelector('[data-more-count]');
+    if (c) c.textContent = Math.min(shown, rows.length) + ' of ' + rows.length + ' handled shown';
+  }
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('[data-more="handled"]')) return;
+    e.preventDefault();
+    shown += step;
+    apply();
+  });
+  apply();
+  // How many are shown survives the board's in-place updates.
+  var previous = window.__afterLive;
+  window.__afterLive = function () { apply(); if (previous) previous(); };
+})();
+</script>""" % HANDLED_PAGE
+
 _SCRIPT = """
 <script>
 (function () {
@@ -815,14 +848,27 @@ def render(results: list[Result], operator: str = "", status: str = "",
     )
 
     # Order: what needs you, then what to check, then skipped, then done.
+    # Done is history, newest lease first, HANDLED_PAGE at a time: the rest
+    # wait behind "Show more" (HANDLED_JS keeps how many across updates).
+    handled = sorted(handled, key=lambda r: r.trigger_received or "", reverse=True)
     order = needs + unclear + skipped + handled
     if order:
+        def row(i, r):
+            html = _row(r, interactive, r.unit in (done_units or set()))
+            later = r.verdict is Verdict.HANDLED and i - len(needs + unclear + skipped) >= HANDLED_PAGE
+            return html.replace("<tr ", "<tr hidden ", 1) if later else html
+
+        more = ""
+        if len(handled) > HANDLED_PAGE:
+            more = (f'<div class="more-row"><span data-more-count>{HANDLED_PAGE} of {len(handled)} handled shown'
+                    f'</span><button class="btn" data-more="handled">Show {min(HANDLED_PAGE, len(handled) - HANDLED_PAGE)} more'
+                    "</button></div>")
         table = (
             '<div class="table"><table>'
             "<thead><tr><th style=\"width:14%\">Unit</th><th style=\"width:16%\">Move-in</th>"
             "<th>Checks</th><th style=\"width:20%\">Status</th></tr></thead><tbody>"
-            + "".join(_row(r, interactive, r.unit in (done_units or set())) for r in order)
-            + "</tbody></table></div>"
+            + "".join(row(i, r) for i, r in enumerate(order))
+            + "</tbody></table>" + more + "</div>"
         )
     else:
         table = ('<div class="table"><div class="empty">No move-in leases in the window yet. '
@@ -899,6 +945,7 @@ Select a unit to search Outlook for its thread.
 </div>
 <!--/live--></div>
 {_SCRIPT if interactive else ""}
+{HANDLED_JS}
 {MOTION_BODY}
 {SCROLL_JS}
 {hero.script()}
