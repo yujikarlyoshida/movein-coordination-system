@@ -37,13 +37,18 @@ BOARD_ACTIONS = {"run", "add_sender", "remove_sender", "ack_missing", "mark_done
                  # The welcome page and Settings (welcome.py).
                  "open_settings", "setup_go", "setup_save_you", "setup_save_property", "setup_keep",
                  "setup_capture", "setup_export", "setup_import", "setup_demo", "setup_finish",
-                 "setup_close", "guide_hide", "guide_show", "setup_logo", "setup_logo_remove"}
+                 "setup_close", "guide_hide", "guide_show", "setup_logo", "setup_logo_remove",
+                 # The Agents mode (agents/ui.py).
+                 "agents_open", "agents_close", "agents_page", "agent_ready", "agent_switch", "agent_property_save",
+                 "agent_template_import", "concierge_prepare", "concierge_remove", "concierge_restore",
+                 "concierge_send", "faq_save", "faq_toggle", "faq_preview", "faq_holding_save", "chat_close"}
 
 # Longest value each action may carry; anything longer is dropped, not cut.
 # A sender or unit is short; a settings form is a few fields; a confirmed sheet
 # (several residents' details as JSON) is longer, but never this long.
 _VALUE_LIMITS = {"open_lease": 1000, "confirm": 20000, "setup_save_you": 2000, "setup_save_property": 2000,
-                 "setup_keep": 2000, "setup_export": 200}
+                 "setup_keep": 2000, "setup_export": 200, "faq_save": 20000, "faq_preview": 2000,
+                 "faq_holding_save": 2000, "agent_property_save": 4000}
 
 def _trace(action: str, outcome: str) -> None:
     """With MOVEIN_TRACE=1, print each button press the window receives and

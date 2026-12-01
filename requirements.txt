@@ -4,6 +4,10 @@ msal>=1.28,<2
 # HTTP. Graph's REST API is simple enough that a full SDK is not warranted.
 requests>=2.31,<3
 
+# The FAQ Chatbot's matcher (agents/selector.py): Claude via the Anthropic API.
+# Needs ANTHROPIC_API_KEY; without it every message gets the holding reply.
+anthropic>=2,<3
+
 # Nothing else. The history log is the standard library's sqlite3, and it holds
 # no resident data, so there is no ORM and no encryption dependency.
 

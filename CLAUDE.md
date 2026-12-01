@@ -18,8 +18,9 @@ MOVEIN_TRACE=1 .venv/bin/python menubar.py --board   # log every board action an
 .venv/bin/python app.py --demo --console         # verdicts only, in the terminal (older CLI pipeline)
 .venv/bin/python app.py --history | --db | --pause | --resume
 
-.venv/bin/python -m pytest                       # ~300 tests, ~4 min (WebKit mock pages are the slow part)
+.venv/bin/python -m pytest                       # ~360 tests, ~8 min (WebKit mock pages are the slow part)
 .venv/bin/python -m pytest test_rules.py -q      # decision logic only, under a second
+.venv/bin/python -m pytest test_agents.py -q     # Package Concierge and FAQ Chatbot, under a second
 .venv/bin/python -m pytest test_guided.py -k welcome   # one area, by substring of test name
 ```
 
@@ -39,6 +40,16 @@ No linter or build step. Logs from a detached run go to `~/Library/Application S
 - **`guided.py`**: guided runs on the live systems. Each step fills what it can verify and calls `_your_turn` for the rest. Opt-in auto press (Send, Save resident, Create New Resident; never Confirm Move-In) requires an exact read-back, one button found by name, a cancellable countdown (`_go_ahead`), a single press, and the system's own confirmation; outcomes go to `actions.log` (units only). Before adding or sending, each step searches its system by the resident's email (`_in_riseio`, `_in_xfinity`, `OutlookWebReader.welcome_sent`); a match is left alone and named in the step's result, and a search that cannot be confirmed stops the step. Xfinity is Prism web components (shadow DOM, buttons drawn late, screens drawn in stages); helpers in the `_DEEP` script (`G.all`, `G.native`, `G.press`) pierce shadow roots.
 - **`autofill.py` + `practice/`**: the same flow against practice pages, used by practice mode, at a watchable pace (`DEMO_PACE`); tests run at full speed.
 - **`settings.py`, `senders.py`, `welcome.py`, `welcome_template.py`**: per-user setup in App Support (0600): settings, the lease sender list (with "shared account" entries), the captured welcome template. `apply()` functions push them into `config` attributes, which is all the rest of the app reads.
+
+## Agents mode (`agents/`, `agents_app.py`)
+
+A separate mode of the app ("Agents" on the board): the Package Concierge (`agents/concierge.py`: oversized-package pickup notices, staff-started, preview then one Send) and the FAQ Chatbot (`agents/chatbot.py`: answers a chat message with an approved FAQ by meaning, else the holding reply and a staff flag). Own SQLite database (`agents/db.py`, numbered migrations in `MIGRATIONS`, `MOVEIN_AGENTS_DB` for tests) with the audit log, per-agent switches (off until staff turn them on), FAQs, chat state, concierge runs and the imported template. All data is scoped by property.
+
+- Outside systems only through `agents/adapters.py`. Today only `agents/mocks.py` exists (fake data, nothing sent): RiseIO has no API here and the Graph client is read-only. Real adapters must use official, authorized APIs; never the app's browser sign-ins (`browser.py` is for the move-in workflow, not the agents).
+- Resident data never reaches the page file, logs, audit or database: the concierge stores RiseIO ids, an address hash and outcomes; preview names reach the page from memory via `window.__agentFill` after `agent_ready`.
+- The model only picks an FAQ id (`agents/selector.py`, JSON schema with an id enum); the code sends the stored text. Messages and delivery notes are data. `looks_urgent` is a keyword backstop for emergencies.
+- Replies and sends are idempotent: chat replies keyed by event and kind (`chat_reply`), concierge recipients by run and status; a retry sends only what did not go out.
+- `test_agents.py` holds the acceptance tests; `test_agents_live.py` runs the matcher against the real model (opt-in).
 
 ## Decision rules that are easy to break
 

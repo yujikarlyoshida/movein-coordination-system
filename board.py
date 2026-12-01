@@ -835,6 +835,9 @@ def render(results: list[Result], operator: str = "", status: str = "",
     nav = []
     if interactive and connections is not None:
         nav += [("Email", "open_site", "outlook"), ("RiseIO", "open_site", "riseio"), ("Xfinity", "open_site", "xfinity")]
+    if interactive:
+        # The agents' own mode: Package Concierge and FAQ Chatbot (agents/ui.py).
+        nav.append(("Agents", "agents_open", "packages"))
     if interactive and guide is False:
         nav.append(("Help", "guide_show", ""))
     head_button = ("Settings", "open_settings", "") if settings_button else ("Run check", "run", "")

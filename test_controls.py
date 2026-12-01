@@ -180,10 +180,20 @@ def test_every_action_a_page_sends_is_one_the_app_handles():
     sent = set()
     for page in pages:
         sent |= set(re.findall(r'data-action="([^"]+)"', page))
+    # The Agents mode's pages, and the actions its page script sends itself.
+    from agents import ui
+
+    agent_ctx = {"property": {}, "staff_email": "", "signature": "", "mock": True, "concierge_on": True,
+                 "faq_on": True, "template": None, "template_problems": [], "at_your_service": False,
+                 "preview": None, "faqs": [], "holding": "x", "chats": [], "log": []}
+    for page in ui.PAGES:
+        sent |= set(re.findall(r'data-action="([^"]+)"', ui.render(page, agent_ctx)))
+    sent |= set(re.findall(r'data-action="([^"]+)"', ui._SCRIPT)) | {"agent_ready"}
     unknown = sent - window.BOARD_ACTIONS
     assert not unknown, unknown
     # And every allowed action has a handler in the app.
-    src = (Path(__file__).parent / "menubar.py").read_text()
+    here = Path(__file__).parent
+    src = (here / "menubar.py").read_text() + (here / "agents_app.py").read_text()
     for action in sent:
         assert f'"{action}"' in src or action.startswith("setup_"), action
 

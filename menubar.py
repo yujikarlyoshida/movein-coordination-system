@@ -245,6 +245,12 @@ class TriageDelegate(NSObject):
         #  "folder_found", "draft"}. None while the board is showing.
         self._setup = None
 
+        # The Agents mode, when showing in the board's window: {"page", "notice",
+        # "problems", "run_id", "faq_preview"}. None otherwise. Its services
+        # (agents_app.Services) are built on first use.
+        self._agents = None
+        self._agent_services = None
+
         # A guided run's "your turn": set by the sheet's Done / Skip buttons.
         self._turn_done = threading.Event()
         self._turn_skip = threading.Event()
@@ -391,9 +397,10 @@ class TriageDelegate(NSObject):
 
         with self._board_lock:
             self._board_args = (results, status, unknown or [])
-            if self._setup is not None:
-                # The welcome page is showing: redrawn only by its own buttons,
-                # so a background check never wipes what is being typed.
+            if self._setup is not None or self._agents is not None:
+                # The welcome page or the Agents mode is showing: redrawn only
+                # by its own buttons, so a background check never wipes what
+                # is being typed.
                 return
             page = board.render(results, status=status, senders=senders.load(),
                                 unknown=unknown or [], notice=self._notice,
@@ -923,6 +930,11 @@ class TriageDelegate(NSObject):
         """
         import senders
 
+        if action.startswith(("agents_", "agent_", "concierge_", "faq_")) or action == "chat_close":
+            import agents_app
+
+            agents_app.on_action(self, action, value)
+            return
         if action.startswith("setup_") or action == "open_settings" or (
                 self._setup is not None and action in ("add_sender", "remove_sender", "toggle_team", "open_site")):
             self._setup_action(action, value)
