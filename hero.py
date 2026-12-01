@@ -340,6 +340,13 @@ var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: re
 setTimeout(function () {
   document.querySelectorAll('.hero-in').forEach(function (el) { el.classList.remove('hero-in'); });
 }, 2200);
+// The shaders size their canvas from window.outerWidth, which an embedded
+// WebKit view reports as 0: found live, every canvas got a 0x0 drawing size and
+// the mesh and the badge ring drew nothing. Report the page's own width then.
+if (!window.outerWidth) {
+  try { Object.defineProperty(window, 'outerWidth', { configurable: true, get: function () { return window.innerWidth; } }); }
+  catch (e) { try { window.outerWidth = window.innerWidth; } catch (e2) {} }
+}
 var S = window.HousewarmShaders;
 if (S) {
   try {
@@ -347,13 +354,23 @@ if (S) {
       var layer = cfg.mesh[+el.dataset.mesh];
       S.meshGradient(el, { colors: layer.colors, speed: reduce ? 0 : layer.speed });
     });
-    var pb = hero.querySelector('[data-pulsing]');
-    if (pb) {
-      var p = Object.assign({}, cfg.pulsing);
-      if (reduce) p.speed = 0;
-      S.pulsingBorder(pb, p);
-    }
-  } catch (e) { /* No WebGL: the stage stays black. */ }
+  } catch (e) { /* No WebGL: the stage stays black. Kept for a look. */ window.__shaderError = String(e && e.message || e); }
+  // The badge ring needs its texture image loaded first. Found live: mounted
+  // with the page, it threw "must be fully loaded" and the ring never drew.
+  // Tried again until it takes, for a few seconds at most.
+  var pb = hero.querySelector('[data-pulsing]');
+  if (pb) {
+    var p = Object.assign({}, cfg.pulsing), tries = 0;
+    if (reduce) p.speed = 0;
+    (function mountRing() {
+      if (pb.paperShaderMount || !pb.isConnected) return;
+      try { pb.innerHTML = ''; S.pulsingBorder(pb, p); }
+      catch (e) {
+        window.__shaderError = String(e && e.message || e);
+        if (++tries < 40) setTimeout(mountRing, 150);
+      }
+    })();
+  }
 }
 if (reduce || !Element.prototype.animate) return;
 // framer-motion's springs, simulated: whileHover scale 1.05 / whileTap 0.95

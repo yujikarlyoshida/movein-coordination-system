@@ -198,3 +198,34 @@ def test_the_board_window_can_be_closed_and_opened_again():
     first = window._make_delegate()
     again = window._make_delegate()
     assert type(first) is type(again)
+
+
+def test_the_shader_background_gets_a_real_drawing_size_in_the_app_view():
+    # Found live: the board's mesh background and the badge ring were black.
+    # The shaders size their canvas from window.outerWidth, which an embedded
+    # WebKit view reports as 0, so every canvas was 0x0.
+    import test_guided
+
+    if test_guided._skip():
+        return
+    import shutil
+
+    import hero
+    import outlook_web
+
+    folder = Path(tempfile.mkdtemp())
+    hero.install(folder)
+    page = folder / "shaders.html"
+    page.write_text("<!doctype html><html><head><style>" + hero.CSS + hero.THEME_CSS + "</style></head><body>" + hero.backdrop()
+                    + "<div style='height:200vh'></div>" + hero.script() + "</body></html>", encoding="utf-8")
+    view = test_guided._view(page)
+    outlook_web.pause(1.5)
+    sizes = outlook_web.run_js(view, "JSON.stringify([...document.querySelectorAll('[data-mesh] canvas')]"
+                                     ".map(c => [c.width, c.height]))")
+    # The badge ring waits for its texture (found live: mounted with the
+    # page, it threw "must be fully loaded" and never drew).
+    outlook_web.pause(1.5)
+    ring = outlook_web.run_js(view, "!!document.querySelector('[data-pulsing]').paperShaderMount")
+    shutil.rmtree(folder, ignore_errors=True)
+    assert len(sizes) == 2 and all(w > 0 and h > 0 for w, h in sizes), sizes
+    assert ring is True
