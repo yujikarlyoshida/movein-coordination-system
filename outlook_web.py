@@ -54,6 +54,13 @@ FOLDER = "Move ins"
 # reads the newest ones; later passes only open what changed.
 MAX_OPENS_PER_PASS = 15
 
+# Lease emails archived by accident are still read. Archive holds everything,
+# so only rows whose list label names a lease sender are opened, and each pass
+# reads at most a few screenfuls and opens at most a few threads there.
+ARCHIVE_FOLDERS = ("Archive",)
+ARCHIVE_MAX_SCROLLS = 10
+ARCHIVE_OPENS_PER_PASS = 5
+
 EXTRACT_JS = (pathlib.Path(__file__).resolve().parent / "owa_extract.js").read_text(encoding="utf-8")
 
 # Held at module level: AppKit does not retain Python-side objects for us.
@@ -268,6 +275,18 @@ _ROWS_JS = """(() => {
     return { convId: o.getAttribute('data-convid'),
              unread: /(^|[ ,])Unread([ ,]|$)/.test(label),
              labelHash: h(label.replace(STATUS, '$1').replace(/\\s+/g, ' ').trim()) };
+  }));
+})()"""
+
+# Rows with their accessible label (sender, subject, time, preview), for picking
+# lease senders out of a busy folder without opening every thread. Labels stay
+# in memory: never stored, logged or traced.
+_LABEL_ROWS_JS = """(() => {
+  const h = s => { let x = 5381; for (const c of s) x = ((x * 33) ^ c.charCodeAt(0)) >>> 0; return x.toString(16); };
+  const STATUS = /(^|[ ,])(Unread|Read|Collapsed|Expanded|Selected)(?=[ ,]|$)/g;
+  return JSON.stringify([...document.querySelectorAll('[role="option"][data-convid]')].map(o => {
+    const label = (o.getAttribute('aria-label') || '').replace(STATUS, '$1').replace(/\\s+/g, ' ').trim();
+    return { convId: o.getAttribute('data-convid'), label, labelHash: h(label) };
   }));
 })()"""
 
@@ -494,6 +513,12 @@ class OutlookWebReader:
         self.threads_seen = 0
         self.stopped_by = ""
         self.last_search_opened = 0
+        # Archive and any other folders read for misfiled lease emails.
+        self.archive_folders = tuple(getattr(config, "ARCHIVE_FOLDERS", ARCHIVE_FOLDERS))
+        self._archived: dict[str, dict[str, tuple[str, list[dict]]]] = {}
+        # Conversation id -> the archive folder it was found in, for opening it.
+        self.found_in: dict[str, str] = {}
+        self.archived_threads = 0
 
     def _js(self, source: str):
         return run_js(self.webview, source)
@@ -723,9 +748,105 @@ class OutlookWebReader:
         self.threads_seen = len(seen)
         if self.stopped_by in ("lookback window", "end of list"):
             self.folder_size = len(seen)
+        records = [m for _, recs in self._threads.values() for m in recs]
+        records += self._read_archives(records)
         if not self.hands_off():
             self._js(_SCROLL_TOP_JS)
-        return [m for _, records in self._threads.values() for m in records]
+        return records
+
+    def _lease_sender_names(self, records: list[dict]) -> set[str]:
+        """Display names of the lease senders, as Outlook lists them: learned
+        from lease emails already read (in memory only), plus any configured."""
+        import config
+        import triggers
+
+        names = {triggers._normalise_name(n) for n in getattr(config, "TRIGGER_SENDER_NAMES", [])}
+        for m in records:
+            name = (m.get("sender_name") or "").strip()
+            if name and triggers.is_trigger_sender(m.get("sender") or "", name):
+                # Both orders: "Lead, Leasing" may be listed as either.
+                names.add(triggers._normalise_name(name))
+                names.add(" ".join(name.replace(",", " ").split()).lower())
+        return {n for n in names if len(n) >= 3}
+
+    def _read_archives(self, records: list[dict]) -> list[dict]:
+        """Lease emails filed in Archive by mistake. Opens only rows whose list
+        label names a lease sender; a thread also in the main folder is left to
+        it. A missing folder or a slow one is skipped, never fatal."""
+        names = self._lease_sender_names(records)
+        out: list[dict] = []
+        self.archived_threads = 0
+        if not names:
+            return out
+        for folder in self.archive_folders:
+            cache = self._archived.setdefault(folder, {})
+            try:
+                self._sweep_archive(folder, cache, names)
+            except NotReady:
+                pass  # keep what was read before; try again next pass
+            for conv, (_, recs) in cache.items():
+                if conv in self._threads:
+                    continue
+                self.found_in[conv] = folder
+                self.archived_threads += 1
+                out += [dict(m, folder=folder) for m in recs]
+        return out
+
+    def _sweep_archive(self, folder: str, cache: dict, names: set[str]) -> None:
+        import triggers
+
+        match = _FOLDER_MATCH % json.dumps(folder)
+        picked = self._js(_SELECT_FOLDER_JS % match)
+        if not picked["found"]:
+            return
+        if not picked["already"]:
+            self._until(lambda: self._js(_FOLDER_SELECTED_JS % match)["selected"], "the archive folder")
+            self._until(lambda: bool(self._js(_ROWS_JS)), "the archive list")
+        self._js(_SCROLL_TOP_JS)
+        pause(0.5)
+        seen: set[str] = set()
+        opened = 0
+        complete = False
+        for _ in range(ARCHIVE_MAX_SCROLLS):
+            self._yield_to_you()
+            stop = False
+            for row in self._js(_LABEL_ROWS_JS):
+                conv = row["convId"]
+                if conv in seen:
+                    continue
+                seen.add(conv)
+                label = triggers._normalise_name(row["label"].replace(",", " "))
+                if conv in self._threads or not any(n in label for n in names):
+                    continue
+                cached = cache.get(conv)
+                if cached and cached[0] == row["labelHash"]:
+                    recs = cached[1]
+                elif opened < ARCHIVE_OPENS_PER_PASS:
+                    self._yield_to_you()
+                    try:
+                        recs = self._open_and_extract(conv)
+                    except NotReady:
+                        continue
+                    if recs is None:
+                        continue
+                    cache[conv] = (row["labelHash"], recs)
+                    opened += 1
+                else:
+                    stop = True  # more next pass
+                    break
+                if self._older_than_window(recs):
+                    complete = stop = True
+                    break
+            if stop:
+                break
+            self._yield_to_you()
+            if not self._js(_SCROLL_DOWN_JS)["moved"]:
+                complete = True
+                break
+            pause(0.6)
+        if complete:
+            for conv in [c for c in cache if c not in seen]:
+                del cache[conv]
 
 
 def diagnose(messages: list[dict]) -> dict[str, int]:

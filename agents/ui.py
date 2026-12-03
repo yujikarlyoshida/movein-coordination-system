@@ -25,6 +25,8 @@ import board
 import hero
 import welcome
 
+from .faq import is_draft as _is_draft
+
 PAGES = ("packages", "faqs", "chats", "log")
 TITLES = {"packages": "Packages", "faqs": "FAQs", "chats": "Chats", "log": "Log"}
 
@@ -233,7 +235,7 @@ def faqs(ctx) -> str:
         items += f"""
 <div class="faq{"" if f.enabled else " off"}" id="{fid}">
 <div class="row" style="justify-content:space-between"><h3>{_esc(f.title)}</h3>
-<span class="state {"on" if f.enabled else ""}">{"In use" if f.enabled else "Disabled"}</span></div>
+<span class="state {"on" if f.enabled else ""}">{"In use" if f.enabled else ("Draft" if _is_draft(f.answer) else "Disabled")}</span></div>
 {f'<p class="asks">Asked like: {_esc("; ".join(f.examples))}</p>' if f.examples else ""}
 {f'<p class="asks">Not covered: {_esc(f.scope_note)}</p>' if f.scope_note else ""}
 <div class="answer">{_esc(f.answer)}</div>

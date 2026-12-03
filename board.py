@@ -510,7 +510,7 @@ def missing_keys(result: Result) -> set[str]:
     return {f"{result.unit}:{p}:{f}" for p, fields in result.missing for f in fields}
 
 
-def _row(result: Result, interactive: bool = False, done: bool = False) -> str:
+def _row(result: Result, interactive: bool = False, done: bool = False, archived: str = "") -> str:
     label, cls = _STATUS[result.verdict]
     if done:
         label, cls = "Done", "p-done"
@@ -523,6 +523,9 @@ def _row(result: Result, interactive: bool = False, done: bool = False) -> str:
         f'<a href="{_esc(_outlook_search_url(result.unit))}" target="_blank" '
         f'rel="noopener" title="Search Outlook for this unit">{_esc(result.unit)}</a>'
     )
+    if archived:
+        # Read from Archive: lease emails archived by mistake still count.
+        notes = [f"This lease email is in {archived}; move it back to the lease folder"] + notes
     note_html = "".join(f'<div class="note">{_esc(n[:1].upper() + n[1:])}</div>' for n in notes)
     note_html += "".join(
         f'<div class="gap">{_esc(what)}. <span class="blocks">{_esc(blocks)}</span></div>'
@@ -810,7 +813,7 @@ def render(results: list[Result], operator: str = "", status: str = "",
            senders: dict | None = None, unknown: list | None = None, notice: str = "",
            acknowledged: set[str] | None = None, done_units: set[str] | None = None,
            connections: list | None = None, settings_button: bool = False,
-           guide: bool | None = None, logo: str = "") -> str:
+           guide: bool | None = None, logo: str = "", archived: dict[str, str] | None = None) -> str:
     """
     The whole board as one HTML page.
 
@@ -824,6 +827,7 @@ def render(results: list[Result], operator: str = "", status: str = "",
     browser (live mode only).
     `acknowledged` holds missing-field keys the user has already seen (see
     missing_keys); the missing-info pop-up opens by itself only for new ones.
+    `archived` maps a lease email's id to the archive folder it was read from.
     `status` is the watching line for the top right ("Watching Move ins, last
     check 4:31 PM"); without it the board says when it was generated.
     """
@@ -854,7 +858,8 @@ def render(results: list[Result], operator: str = "", status: str = "",
     order = needs + unclear + skipped + handled
     if order:
         def row(i, r):
-            html = _row(r, interactive, r.unit in (done_units or set()))
+            html = _row(r, interactive, r.unit in (done_units or set()),
+                        (archived or {}).get(r.trigger_id or "", ""))
             later = r.verdict is Verdict.HANDLED and i - len(needs + unclear + skipped) >= HANDLED_PAGE
             return html.replace("<tr ", "<tr hidden ", 1) if later else html
 

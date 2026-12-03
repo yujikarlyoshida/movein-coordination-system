@@ -406,11 +406,21 @@ class TriageDelegate(NSObject):
                                 unknown=unknown or [], notice=self._notice,
                                 acknowledged=self._acked, done_units=self._done,
                                 connections=self._connections, settings_button=not self.demo,
-                                guide=self._guide_state(), logo=self._has_logo())
+                                guide=self._guide_state(), logo=self._has_logo(),
+                                archived=self._archived_ids())
             fd = os.open(self.board_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(page)
             os.chmod(self.board_path, 0o600)
+
+    @objc.python_method
+    def _archived_ids(self) -> dict[str, str]:
+        """Lease email id -> the archive folder its thread was read from."""
+        import rules
+
+        found = {rules.normalise(c): f for c, f in
+                 (getattr(getattr(self, "_reader", None), "found_in", {}) or {}).items()}
+        return {mid: found[conv] for mid, conv in self._conv_of.items() if conv in found}
 
     @objc.python_method
     def _outlook_hands_off(self):
@@ -447,7 +457,8 @@ class TriageDelegate(NSObject):
             return
         self._viewing_since = time.monotonic()
         browser.open_tab("outlook")
-        folder = getattr(config, "MAIL_FOLDER", "Move ins")
+        # A lease email archived by mistake opens from its archive folder.
+        folder = self._archived_ids().get(message_id) or getattr(config, "MAIL_FOLDER", "Move ins")
 
         def look():
             try:
@@ -704,6 +715,7 @@ class TriageDelegate(NSObject):
         reader = outlook_web.OutlookWebReader(
             self.webview, hands_off=self._outlook_hands_off)
         reader.progress = self._check_progress
+        self._reader = reader  # which archive folder a lease email was found in
         last = menu_model.Snapshot(demo=False, folder=reader.folder)
         while True:
             delay = 20
@@ -791,7 +803,8 @@ class TriageDelegate(NSObject):
                             traceback.print_exc()
                     unknown = outlook_web.unknown_lease_senders(messages)
                     stamp = datetime.now().strftime("%I:%M %p").lstrip("0")
-                    native_window._trace("check", f"finished: {len(results)} unit(s), {reader.last_opened} thread(s) opened")
+                    native_window._trace("check", f"finished: {len(results)} unit(s), {reader.last_opened} thread(s) opened, "
+                                                  f"{reader.archived_threads} lease thread(s) from Archive")
                     self._notice = self._account_warning()
                     self._write_board(results, f"Watching {reader.folder}, last check {stamp}", unknown)
                     snap = menu_model.Snapshot(

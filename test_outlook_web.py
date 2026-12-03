@@ -908,3 +908,132 @@ def test_a_welcome_for_another_unit_that_mentions_this_number_is_not_evidence():
     extra = reader.search("612")
     assert [r["conv_id"] for r in extra] == ["C-S612"]
     assert _verdicts(records + extra)["0612"] == Verdict.NEEDS_OUTREACH
+
+
+# ---------------------------------------------------------------------------
+# lease emails archived by mistake
+# ---------------------------------------------------------------------------
+
+# Move ins holds one lease; Archive holds an archived lease (its row label names
+# the sender, as Outlook's list does) and a newsletter that must never be opened.
+ARCHIVE_PAGE = r"""<!doctype html><html><head>
+<style>[aria-label="Message body"] { white-space: pre-wrap; }</style></head><body>
+<div role="tree">
+  <div role="treeitem" aria-selected="false">&#xe8ea; Move ins</div>
+  <div role="treeitem" aria-selected="false">&#xe8ea; Archive</div>
+</div>
+<div role="listbox" id="list"></div>
+<div role="main" id="pane"></div>
+<script>
+function ago(minutes) {
+  const d = new Date(Date.now() - minutes * 60000);
+  let h = d.getHours(), ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
+  return 'Tue ' + (d.getMonth() + 1) + '/' + d.getDate() + '/' + d.getFullYear() + ' ' +
+         h + ':' + String(d.getMinutes()).padStart(2, '0') + ' ' + ap;
+}
+const LEASE = unit => ({ who: 'Leasing Lead', when: ago(60 * 24),
+  body: "Hi Team,\nThis resident's lease has been generated.\n\nName: Resident Oscar\nPhone: 201-555-0190" +
+        "\nEmail: r-" + unit + "@test.invalid\nApartment Number: #" + unit + "\nLease Start Date: 12/15/2026\n" });
+const folders = {
+  'Move ins': { 'C-0512': { subject: 'New Resident Move In - 0512', label: 'Leasing Lead New Resident Move In - 0512',
+                            msgs: [LEASE('512')] } },
+  'Archive':  { 'A-NEWS': { subject: 'Weekly digest', label: 'Newsletter Team Weekly digest',
+                            msgs: [{ who: 'Newsletter Team', when: ago(30), body: 'News.' }] },
+                'A-0812': { subject: 'New Resident Move In - 0812', label: 'Unread Leasing Lead New Resident Move In - 0812',
+                            msgs: [LEASE('812')] } },
+};
+let current = null;
+window.opened = [];
+function renderRows() {
+  const list = document.getElementById('list');
+  list.innerHTML = '';
+  for (const [id, t] of Object.entries(folders[current])) {
+    const row = document.createElement('div');
+    row.setAttribute('role', 'option'); row.setAttribute('data-convid', id);
+    row.setAttribute('aria-label', t.label); row.setAttribute('aria-selected', 'false');
+    row.textContent = t.subject;
+    row.addEventListener('click', () => openThread(id));
+    list.appendChild(row);
+  }
+}
+function openThread(id) {
+  window.opened.push(id);
+  const t = folders[current][id];
+  document.querySelectorAll('[role="option"]').forEach(o =>
+    o.setAttribute('aria-selected', o.getAttribute('data-convid') === id ? 'true' : 'false'));
+  setTimeout(() => {
+    document.getElementById('pane').innerHTML =
+      '<div role="heading"> ' + t.subject + '</div>' +
+      t.msgs.map(m => '<div><div><span>LL</span> <span>' + m.who + '</span></div>' +
+        '<button>Reply</button><div><label>To:</label> <span>Team Inbox</span></div>' +
+        '<div>' + m.when + '</div><div aria-label="Message body"></div></div>').join('');
+    document.querySelectorAll('[aria-label="Message body"]').forEach((b, i) => b.textContent = t.msgs[i].body);
+  }, 100);
+}
+document.querySelectorAll('[role="treeitem"]').forEach(item => item.addEventListener('click', e => {
+  document.querySelectorAll('[role="treeitem"]').forEach(f => f.setAttribute('aria-selected', 'false'));
+  e.currentTarget.setAttribute('aria-selected', 'true');
+  current = e.currentTarget.textContent.replace(/[-]/g, '').trim();
+  document.getElementById('list').innerHTML = '';
+  setTimeout(renderRows, 100);
+}));
+</script></body></html>"""
+
+
+def _with_lease_names(fn):
+    saved = config.TRIGGER_SENDER_NAMES
+    config.TRIGGER_SENDER_NAMES = ["Leasing Lead"]
+    try:
+        return fn()
+    finally:
+        config.TRIGGER_SENDER_NAMES = saved
+
+
+def test_a_lease_email_archived_by_mistake_is_still_read():
+    if _skip_without_webkit():
+        return
+    import outlook_web
+
+    view = _load_page(ARCHIVE_PAGE)
+    reader = outlook_web.OutlookWebReader(view, wait=10)
+    records = _with_lease_names(reader.read_pass)
+
+    assert _verdicts(records) == {"0512": Verdict.NEEDS_OUTREACH, "0812": Verdict.NEEDS_OUTREACH}
+    assert reader.found_in == {"A-0812": "Archive"}
+    assert reader.archived_threads == 1
+    # Only lease senders' rows are opened in Archive: the newsletter never is.
+    assert outlook_web.run_js(view, "JSON.stringify(window.opened)") == ["C-0512", "A-0812"]
+
+
+def test_archived_threads_are_not_reopened_on_the_next_pass():
+    if _skip_without_webkit():
+        return
+    import outlook_web
+
+    view = _load_page(ARCHIVE_PAGE)
+    reader = outlook_web.OutlookWebReader(view, wait=10)
+    _with_lease_names(reader.read_pass)
+    records = _with_lease_names(reader.read_pass)
+    assert "0812" in _verdicts(records)
+    assert outlook_web.run_js(view, "JSON.stringify(window.opened)") == ["C-0512", "A-0812"]
+
+
+def test_no_archive_folder_is_not_an_error():
+    if _skip_without_webkit():
+        return
+    import outlook_web
+
+    reader = outlook_web.OutlookWebReader(_load_page(FOLDER_PAGE), wait=10)
+    records = _with_lease_names(reader.read_pass)
+    assert set(_verdicts(records)) == {"0512", "0612"}
+    assert reader.found_in == {} and reader.archived_threads == 0
+
+
+def test_the_board_says_a_lease_email_is_in_archive():
+    import board
+    from models import Result
+
+    r = Result(unit="0812", verdict=Verdict.NEEDS_OUTREACH, trigger_id="owa:A-0812:x")
+    page = board.render([r], archived={"owa:A-0812:x": "Archive"})
+    assert "This lease email is in Archive" in page
+    assert "is in Archive" not in board.render([r])

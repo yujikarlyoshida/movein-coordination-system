@@ -383,7 +383,11 @@ def on_action(delegate, action: str, value: str) -> None:
     elif action == "faq_toggle":
         fid, _, state = value.partition(":")
         if fid.isdigit():
-            faq.set_enabled(pid, int(fid), state == "on", s.actor)
+            try:
+                faq.set_enabled(pid, int(fid), state == "on", s.actor)
+            except ValueError as exc:
+                _redraw(delegate, notice="", problems=[str(exc)])
+                return
         _redraw(delegate, **clear)
     elif action == "faq_holding_save":
         try:

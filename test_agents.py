@@ -674,3 +674,41 @@ def test_the_bot_knows_its_own_messages_and_internal_notes_from_staff_replies():
     assert agents_app._author(S, {"senderIsTeam": True, "content": faq.holding_reply(pid)}) == "bot"
     assert agents_app._author(S, {"senderIsTeam": True, "teamOnly": True, "content": "Housewarm: needs staff"}) == "bot"
     assert agents_app._author(S, {"senderIsTeam": True, "content": "Hi, this is the front desk."}) == "staff"
+
+
+# -- draft FAQs from the move-in handoff --------------------------------------------------
+
+def test_draft_faqs_are_added_off_and_never_reach_residents():
+    pid = _property()
+    faq.seed(pid, "Sample Property", "test")
+    titles = {f.title for f in faq.list_faqs(pid)}
+    assert {d["title"] for d in faq.DRAFTS} <= titles
+    in_use = faq.list_faqs(pid, enabled_only=True)
+    assert all(not faq.is_draft(f.answer) for f in in_use)
+    assert {f.title for f in in_use} == {d["title"] for d in faq.STARTING}
+    for d in faq.DRAFTS:
+        assert not faq.text_problems(d["answer"])
+
+
+def test_a_draft_cannot_be_enabled_until_its_answer_is_written():
+    pid = _property()
+    faq.seed(pid, "Sample Property", "test")
+    draft = next(f for f in faq.list_faqs(pid) if f.title == "Elevator reservations for moves")
+    try:
+        faq.set_enabled(pid, draft.id, True, "staff")
+        raise AssertionError("enabled a draft")
+    except ValueError as exc:
+        assert "draft" in str(exc)
+    faq.save(pid, "staff", title=draft.title, answer="Reserve the elevator from the resident app.",
+             examples=draft.examples, scope_note=draft.scope_note, faq_id=draft.id)
+    faq.set_enabled(pid, draft.id, True, "staff")
+    assert draft.id in {f.id for f in faq.list_faqs(pid, enabled_only=True)}
+
+
+def test_drafts_are_added_once_to_a_property_that_already_has_faqs():
+    pid = _property()
+    faq.seed(pid, "Sample Property", "test")
+    before = len(faq.list_faqs(pid))
+    faq.seed(pid, "Sample Property", "test")
+    assert len(faq.list_faqs(pid)) == before
+    assert faq.add_drafts(pid, "Sample Property") == 0
