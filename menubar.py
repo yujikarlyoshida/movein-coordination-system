@@ -801,7 +801,9 @@ class TriageDelegate(NSObject):
                                     native_window._trace("no details", rules.unreadable_summary(messages, r))
                         except Exception:  # noqa: BLE001 -- a trace never stops a check
                             traceback.print_exc()
-                    unknown = outlook_web.unknown_lease_senders(messages)
+                    # Archive holds every kind of mail: its threads are read for
+                    # leases from known senders only, never offered as senders.
+                    unknown = outlook_web.unknown_lease_senders(messages, skip_convs=set(reader.found_in))
                     stamp = datetime.now().strftime("%I:%M %p").lstrip("0")
                     native_window._trace("check", f"finished: {len(results)} unit(s), {reader.last_opened} thread(s) opened, "
                                                   f"{reader.archived_threads} lease thread(s) from Archive")

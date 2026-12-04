@@ -1037,3 +1037,21 @@ def test_the_board_says_a_lease_email_is_in_archive():
     page = board.render([r], archived={"owa:A-0812:x": "Archive"})
     assert "This lease email is in Archive" in page
     assert "is in Archive" not in board.render([r])
+
+
+def test_archive_threads_and_unshown_senders_are_never_offered_as_senders():
+    # Found live: an archived thread's in-window messages were replies quoting
+    # the lease with no sender line Outlook showed, and the board offered
+    # "(sender not shown)" with an Add button.
+    import outlook_web
+
+    lease = ("This resident's lease has been generated.\nName: Resident Quebec\n"
+             "Email: q@test.invalid\nApartment Number: #920\nLease Start Date: 12/01/2026\n")
+    raw = [
+        _raw(conv_id="ARCH", sender="", sender_name="", body="Thanks\n\n" + lease, received_text="10/14/2026 9:00 AM"),
+        _raw(conv_id="ARCH2", sender_name="New Associate", body=lease, received_text="10/14/2026 9:30 AM"),
+        _raw(conv_id="FOLD", sender="", sender_name="", body=lease, received_text="10/14/2026 10:00 AM"),
+        _raw(conv_id="FOLD2", sender_name="New Associate", body=lease, received_text="10/14/2026 10:30 AM"),
+    ]
+    listed = outlook_web.unknown_lease_senders(mailsource.owa_messages(raw), skip_convs={"ARCH", "ARCH2"})
+    assert listed == [("New Associate", 1)]

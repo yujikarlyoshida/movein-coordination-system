@@ -876,7 +876,7 @@ def diagnose(messages: list[dict]) -> dict[str, int]:
     }
 
 
-def unknown_lease_senders(messages: list[dict]) -> list[tuple[str, int]]:
+def unknown_lease_senders(messages: list[dict], skip_convs: set[str] | None = None) -> list[tuple[str, int]]:
     """
     Who sent the lease emails the rules cannot act on: [(sender, threads)].
 
@@ -885,6 +885,9 @@ def unknown_lease_senders(messages: list[dict]) -> list[tuple[str, int]]:
     Later messages are colleagues' replies, and a reply that quotes the lease
     carries the same details; listing those would name colleagues, not senders
     to add.
+
+    Threads in `skip_convs` (read from Archive) are left out, and so is a
+    lease email whose sender Outlook did not show: neither is a sender to add.
 
     For the owner's terminal only (see _watch). Colleague names and addresses
     must not go into the repository, logs or anything shared.
@@ -898,7 +901,10 @@ def unknown_lease_senders(messages: list[dict]) -> list[tuple[str, int]]:
         threads.setdefault(conv, []).append(m)
 
     counts: dict[str, int] = {}
-    for msgs in threads.values():
+    skip = {rules.normalise(c) for c in (skip_convs or set())}
+    for conv, msgs in threads.items():
+        if rules.normalise(conv) in skip:
+            continue
         if any(triggers.is_trigger_sender(m.get("sender", ""), m.get("sender_name", "")) for m in msgs):
             continue
         leases = [m for m in msgs if triggers.mentions_trigger_event(m.get("body", ""))]
@@ -906,7 +912,9 @@ def unknown_lease_senders(messages: list[dict]) -> list[tuple[str, int]]:
             continue
         dated = [m for m in leases if rules.parse_received(m["received"])]
         first = min(dated, key=lambda m: rules.parse_received(m["received"])) if dated else leases[0]
-        who = first.get("sender") or first.get("sender_name") or "(sender not shown)"
+        who = first.get("sender") or first.get("sender_name")
+        if not who:
+            continue
         counts[who] = counts.get(who, 0) + 1
     return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
 
